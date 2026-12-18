@@ -24,12 +24,12 @@ Build a clean, standalone, carrier-grade open-source **GTPv2-C (3GPP TS 29.274)*
 
 | # | Workstream | Issue | Status | Notes |
 |---|------------|-------|--------|-------|
-| 1 | Scaffold, CLI, YAML Config & Hot-Reload (SIGHUP + HTTP pull) | TBD | Planned | Foundation + Go CI |
-| 2 | GTPv2-C Simple Mode (Mode 1B & Mode 1A) | TBD | Planned | IMSI/APN breakout, direct GTP-U |
-| 3 | GTPv2-C Full Mode (TEID Rewrite & Sharded Session Table) | TBD | Planned | Full C-plane lifecycle |
-| 4 | GTPv1-U Userspace Relay (Full Mode Data Plane) | TBD | Planned | :2152 pooled relay + benchmarks |
-| 5 | Carrier Hardening (Echo/Recovery, FS.20 Baseline & Metrics) | TBD | Planned | Peer health + security controls |
-| 6 | Packaging (Docker, systemd, Helm) & E2E Interop CI Harness | TBD | Planned | Multi-PGW simulated S8 tests |
+| 1 | Scaffold, CLI, YAML Config & Hot-Reload (SIGHUP + HTTP pull) | [#1](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/1) | In Progress | Assigned to `@claude` |
+| 2 | GTPv2-C Simple Mode (Mode 1B & Mode 1A) | [#2](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/2) | Queued | IMSI/APN breakout, direct GTP-U |
+| 3 | GTPv2-C Full Mode (TEID Rewrite & Sharded Session Table) | [#3](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/3) | Queued | Full C-plane lifecycle |
+| 4 | GTPv1-U Userspace Relay (Full Mode Data Plane) | [#4](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/4) | Queued | :2152 pooled relay + benchmarks |
+| 5 | Carrier Hardening (Echo/Recovery, FS.20 Baseline & Metrics) | [#5](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/5) | Queued | Peer health + security controls |
+| 6 | Packaging (Docker, systemd, Helm) & E2E Interop CI Harness | [#6](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/6) | Queued | Multi-PGW simulated S8 tests |
 
 ## v0.2 Backlog (Post-v0.1)
 
