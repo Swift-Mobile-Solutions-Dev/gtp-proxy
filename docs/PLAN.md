@@ -25,7 +25,7 @@ Build a clean, standalone, carrier-grade open-source **GTPv2-C (3GPP TS 29.274)*
 | # | Workstream | Issue | Status | Notes |
 |---|------------|-------|--------|-------|
 | 1 | Scaffold, CLI, YAML Config & Hot-Reload (SIGHUP + HTTP pull) | [#1](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/1) | Merged ([#7](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/7)) | Merged 18 Dec 2026 |
-| 2 | GTPv2-C Simple Mode (Mode 1B & Mode 1A) | [#2](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/2) | In Progress | Assigned to `@claude` — IMSI/APN breakout, direct GTP-U |
+| 2 | GTPv2-C Simple Mode (Mode 1B & Mode 1A) | [#2](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/2) | In Review | `internal/gtpc` engine: IMSI/APN breakout, direct GTP-U, txn table |
 | 3 | GTPv2-C Full Mode (TEID Rewrite & Sharded Session Table) | [#3](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/3) | Queued | Full C-plane lifecycle |
 | 4 | GTPv1-U Userspace Relay (Full Mode Data Plane) | [#4](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/4) | Queued | :2152 pooled relay + benchmarks |
 | 5 | Carrier Hardening (Echo/Recovery, FS.20 Baseline & Metrics) | [#5](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/5) | Queued | Peer health + security controls |

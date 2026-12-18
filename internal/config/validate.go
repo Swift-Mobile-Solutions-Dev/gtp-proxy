@@ -86,6 +86,11 @@ func (c *Config) validateListeners(add func(string, ...any)) {
 			add("listeners.%s %q: %v", n, named[n], err)
 		}
 	}
+	if a := c.Listeners.GTPCAdvertise; a != "" {
+		if _, err := netip.ParseAddr(a); err != nil {
+			add("listeners.gtp-c-advertise %q: %v", a, err)
+		}
+	}
 	if c.Listeners.GTPU == "" {
 		if c.needsGTPU() {
 			add("listeners.gtp-u is required when mode (or any route mode) is %s", ModeFull)
