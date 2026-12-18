@@ -1,0 +1,54 @@
+# Example gtp-proxy configuration.
+# Uses only RFC 5737 documentation addresses and test IMSI prefixes.
+
+mode: full # simple-1a | simple-1b | full
+
+listeners:
+  gtp-c: ":2123"
+  gtp-u: ":2152" # required in full mode
+  admin: ":9090"
+
+peers:
+  - name: roaming-partner-a
+    allowed_sources:
+      - 198.51.100.0/24
+      - 203.0.113.10
+    rate_limit_pps: 5000
+    echo_interval: 60s
+    recovery_interval: 30s
+  - name: roaming-partner-b
+    allowed_sources:
+      - 203.0.113.64/26
+
+backends:
+  - name: pgw-a
+    control: "192.0.2.10:2123"
+    user_plane: 192.0.2.11
+  - name: pgw-b
+    control: "192.0.2.20:2123"
+    user_plane: 192.0.2.21
+
+routes:
+  # Longest IMSI prefix wins; exact APN beats wildcard beats any.
+  - imsi_prefix: "00101"
+    backend: pgw-a
+  - imsi_prefix: "001010123"
+    apn: "internet.example"
+    backend: pgw-b
+  - imsi_prefix: "99999"
+    apn: "*.test.example"
+    backend: pgw-b
+    mode: full
+
+security:
+  enforce_peer_allowlist: true
+  max_sessions: 100000
+  default_rate_limit_pps: 1000
+  strict_imsi_validation: true
+
+# Optional HTTP config-pull. The bearer token is read from the named
+# environment variable and is never stored in this file.
+# reload:
+#   url: "https://config.example.net/gtp-proxy.yaml"
+#   poll_interval: 60s
+#   bearer_token_env: GTP_PROXY_CONFIG_TOKEN
