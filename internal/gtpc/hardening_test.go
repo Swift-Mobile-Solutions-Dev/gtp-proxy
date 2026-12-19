@@ -134,13 +134,34 @@ func TestEchoRecoveryPurgesSessionsOnPeerRestart(t *testing.T) {
 	r.pgw.send(r.proxy, message.NewEchoResponse(req.Header.SequenceNumber, ie.NewRecovery(7)))
 	waitFor(t, "echo response processed", func() bool { return r.eng.Sessions() == 1 })
 
-	// Same counter again: still alive. A different counter means restart.
-	r.pgw.send(r.proxy, message.NewEchoResponse(req.Header.SequenceNumber, ie.NewRecovery(7)))
+	// Unsolicited / replayed responses (seq no longer outstanding or never
+	// sent) with a new Recovery must not purge anything.
+	r.pgw.send(r.proxy, message.NewEchoResponse(req.Header.SequenceNumber, ie.NewRecovery(9)))
+	r.pgw.send(r.proxy, message.NewEchoResponse(0xabcdef, ie.NewRecovery(9)))
+	time.Sleep(50 * time.Millisecond)
+	if r.eng.Sessions() != 1 {
+		t.Fatal("unsolicited Echo Response purged the session")
+	}
+	// Answer a fresh request with the same counter: still alive.
+	for {
+		g := r.pgw.recv()
+		if g.Header.Type == msgEchoRequest {
+			r.pgw.send(r.proxy, message.NewEchoResponse(g.Header.SequenceNumber, ie.NewRecovery(7)))
+			break
+		}
+	}
 	time.Sleep(50 * time.Millisecond)
 	if r.eng.Sessions() != 1 {
 		t.Fatal("session purged without a restart")
 	}
-	r.pgw.send(r.proxy, message.NewEchoResponse(req.Header.SequenceNumber, ie.NewRecovery(8)))
+	// A solicited response with a different counter means restart.
+	for {
+		g := r.pgw.recv()
+		if g.Header.Type == msgEchoRequest {
+			r.pgw.send(r.proxy, message.NewEchoResponse(g.Header.SequenceNumber, ie.NewRecovery(8)))
+			break
+		}
+	}
 	waitFor(t, "session purge", func() bool { return r.eng.Sessions() == 0 })
 
 	// The surviving SGW is told to release its bearers.

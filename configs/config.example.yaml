@@ -6,7 +6,7 @@ mode: full # simple-1a | simple-1b | full
 listeners:
   gtp-c: ":2123"
   gtp-u: ":2152" # required in full mode
-  admin: ":9090"
+  admin: "127.0.0.1:9090" # unauthenticated: keep on loopback or a management address
   # simple-1b: address written into rewritten C-plane F-TEIDs. Optional when
   # gtp-c binds a specific IP (required with a wildcard bind).
   # gtp-c-advertise: 192.0.2.100

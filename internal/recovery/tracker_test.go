@@ -35,6 +35,31 @@ func TestObserveRestart(t *testing.T) {
 	}
 }
 
+func TestObserveResponseRequiresOutstandingSeq(t *testing.T) {
+	tr := New(0)
+	tr.Track(peer, t0)
+	if tr.ObserveResponse(peer, 1, 1) {
+		t.Fatal("unsolicited response must be ignored")
+	}
+	tr.Expect(peer.Addr(), 1)
+	if tr.ObserveResponse(peer, 2, 1) {
+		t.Fatal("mismatched seq must be ignored")
+	}
+	if tr.ObserveResponse(netip.MustParseAddrPort("192.0.2.10:9999"), 1, 1) {
+		t.Fatal("wrong source port must be ignored")
+	}
+	if tr.ObserveResponse(peer, 1, 1) {
+		t.Fatal("first value is not a restart")
+	}
+	if tr.ObserveResponse(peer, 1, 2) {
+		t.Fatal("seq must be cleared after a match")
+	}
+	tr.Expect(peer.Addr(), 2)
+	if !tr.ObserveResponse(peer, 2, 2) {
+		t.Fatal("solicited changed value must be a restart")
+	}
+}
+
 func TestTickAndDown(t *testing.T) {
 	tr := New(0)
 	tr.Track(peer, t0)

@@ -24,7 +24,7 @@ const (
 // Default listener addresses applied when a listener is omitted.
 const (
 	DefaultGTPCAddr  = ":2123"
-	DefaultAdminAddr = ":9090"
+	DefaultAdminAddr = "127.0.0.1:9090"
 )
 
 // maxConfigBytes bounds the size of any config document we are willing to parse.
@@ -45,7 +45,7 @@ type Config struct {
 type Listeners struct {
 	GTPC  string `yaml:"gtp-c"` // GTPv2-C, default :2123
 	GTPU  string `yaml:"gtp-u"` // GTPv1-U, e.g. :2152; required in full mode
-	Admin string `yaml:"admin"` // admin/metrics HTTP, default :9090
+	Admin string `yaml:"admin"` // admin/metrics HTTP, default 127.0.0.1:9090 (loopback; unauthenticated)
 
 	// GTPCAdvertise is the IP address written into rewritten C-plane F-TEIDs
 	// (simple-1b). Optional when gtp-c binds a specific address.

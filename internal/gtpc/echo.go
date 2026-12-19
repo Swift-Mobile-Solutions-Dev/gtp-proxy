@@ -52,6 +52,14 @@ func (e *Engine) observeRecovery(ies []*ie.IE, src netip.AddrPort, now time.Time
 	}
 }
 
+// observeEchoResponse treats an Echo Response as a Recovery observation only
+// when it answers an outstanding Echo Request from the proxy.
+func (e *Engine) observeEchoResponse(ies []*ie.IE, seq uint32, src netip.AddrPort, now time.Time) {
+	if rc, ok := recoveryOf(ies); ok && e.rec.ObserveResponse(src, seq, rc) {
+		e.peerRestarted(src.Addr(), now)
+	}
+}
+
 // peerRestarted removes every session of a restarted peer and tells the
 // surviving side to release its half (TS 23.007 §16.1: a restarted node has
 // lost all PDN connections).
@@ -111,6 +119,7 @@ func (e *Engine) echoTick(now time.Time) {
 	send, down := e.rec.Tick(now, func(a netip.Addr) time.Duration { return e.echoInterval(c, a) }, 0)
 	for _, to := range send {
 		seq := e.echoSeq.Add(1) & 0xffffff
+		e.rec.Expect(to.Addr(), seq)
 		if b, err := build(msgEchoRequest, false, 0, seq, []*ie.IE{ie.NewRecovery(e.ownRC)}); err == nil {
 			e.send(b, to)
 			e.m.EchoSent(metrics.PlaneControl)

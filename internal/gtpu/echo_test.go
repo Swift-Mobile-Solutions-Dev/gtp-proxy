@@ -67,13 +67,24 @@ func TestEchoRecoveryDetectsPeerRestart(t *testing.T) {
 		t.Fatal("echo not counted")
 	}
 
-	peer.WriteTo(echoResponse(1), conn.LocalAddr())
-	peer.WriteTo(echoResponse(1), conn.LocalAddr())
+	// answer replies to the next Echo Request with the matching sequence number.
+	answer := func(rc uint8) {
+		t.Helper()
+		req := recv(t, peer)
+		if req[1] != MsgEchoRequest {
+			t.Fatalf("expected echo request, got type %d", req[1])
+		}
+		resp := echoResponse(rc)
+		copy(resp[8:10], req[8:10])
+		peer.WriteTo(resp, conn.LocalAddr())
+	}
+	answer(1)
+	answer(1)
 	time.Sleep(50 * time.Millisecond)
 	if restarted.Load() != nil {
 		t.Fatal("restart reported for an unchanged Recovery value")
 	}
-	peer.WriteTo(echoResponse(2), conn.LocalAddr())
+	answer(2)
 	deadline := time.Now().Add(2 * time.Second)
 	for restarted.Load() == nil {
 		if time.Now().After(deadline) {
@@ -86,5 +97,33 @@ func TestEchoRecoveryDetectsPeerRestart(t *testing.T) {
 	}
 	if r.Stats.EchoResponses.Load() != 3 {
 		t.Fatalf("echo responses = %d, want 3", r.Stats.EchoResponses.Load())
+	}
+}
+
+func TestUnsolicitedEchoResponseDoesNotPurge(t *testing.T) {
+	peer := listen(t)
+	var restarted atomic.Value
+	r, conn := startRelay(t, peer, Options{
+		EchoInterval:  20 * time.Millisecond,
+		OnPeerRestart: func(a netip.Addr) { restarted.Store(a) },
+	})
+	if err := r.Upsert(session.Forward{LocalTEID: 1, Dst: session.Endpoint{Addr: addrA, TEID: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(rc uint8, seqDelta uint8) {
+		req := recv(t, peer)
+		resp := echoResponse(rc)
+		copy(resp[8:10], req[8:10])
+		resp[9] += seqDelta
+		peer.WriteTo(resp, conn.LocalAddr())
+	}
+	answer(1, 0) // establishes the baseline
+	time.Sleep(50 * time.Millisecond)
+	answer(2, 100) // mismatched sequence number with a new Recovery
+	// Unsolicited response with a sequence no request ever used.
+	peer.WriteTo(echoResponse(3), conn.LocalAddr())
+	time.Sleep(100 * time.Millisecond)
+	if restarted.Load() != nil {
+		t.Fatal("unsolicited/mismatched Echo Response triggered a restart")
 	}
 }

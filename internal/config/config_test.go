@@ -47,6 +47,9 @@ func TestParseValid(t *testing.T) {
 	if c.Listeners.GTPC != DefaultGTPCAddr || c.Listeners.Admin != DefaultAdminAddr {
 		t.Errorf("defaults not applied: %+v", c.Listeners)
 	}
+	if c.Listeners.Admin != "127.0.0.1:9090" {
+		t.Errorf("admin must default to loopback, got %q", c.Listeners.Admin)
+	}
 	if c.Peers[0].EchoInterval != 30*time.Second {
 		t.Errorf("echo interval = %v", c.Peers[0].EchoInterval)
 	}

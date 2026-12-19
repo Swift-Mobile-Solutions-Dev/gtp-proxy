@@ -34,10 +34,14 @@ func (e *Engine) handle(buf []byte, src netip.AddrPort, now time.Time) {
 	t := g.Header.Type
 	switch {
 	case t == msgEchoRequest:
+		// Residual risk: a spoofed Echo Request from a tracked peer's address
+		// carrying a new Recovery value is indistinguishable from a real
+		// restart announcement without GTP-level authentication (use network
+		// ingress filtering / IPsec).
 		e.observeRecovery(g.IEs, src, now)
 		e.echo(g, src)
 	case t == msgEchoResponse:
-		e.observeRecovery(g.IEs, src, now)
+		e.observeEchoResponse(g.IEs, g.Header.SequenceNumber, src, now)
 	default:
 		isReq, known := relayed[t]
 		switch {

@@ -5,6 +5,7 @@ package recovery
 
 import (
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -27,7 +28,11 @@ type state struct {
 	awaiting bool
 	missed   int
 	down     bool
+	pending  []uint32 // sequence numbers of unanswered Echo Requests (newest last)
 }
+
+// maxPending bounds the unanswered Echo Requests remembered per peer.
+const maxPending = 8
 
 // Tracker records the last Recovery value of each peer address. It is safe
 // for concurrent use.
@@ -73,6 +78,43 @@ func (t *Tracker) Observe(addr netip.Addr, rc uint8) (restarted bool) {
 	if s == nil {
 		return false
 	}
+	restarted = s.known && s.rc != rc
+	s.rc, s.known = rc, true
+	s.awaiting, s.missed, s.down = false, 0, false
+	return restarted
+}
+
+// Expect records that an Echo Request with sequence number seq was sent to
+// addr and is awaiting its response. Call it before sending.
+func (t *Tracker) Expect(addr netip.Addr, seq uint32) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s := t.peers[addr.Unmap()]; s != nil {
+		if len(s.pending) >= maxPending {
+			s.pending = append(s.pending[:0], s.pending[1:]...)
+		}
+		s.pending = append(s.pending, seq)
+	}
+}
+
+// ObserveResponse records the Recovery value of an Echo Response, but only if
+// it answers the outstanding Echo Request: same source address and port as the
+// request was sent to, and the same sequence number. Unsolicited or
+// mismatched responses are ignored, so a spoofed datagram cannot signal a
+// restart. The outstanding request is cleared on a match.
+func (t *Tracker) ObserveResponse(src netip.AddrPort, seq uint32, rc uint8) (restarted bool) {
+	a := src.Addr().Unmap()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := t.peers[a]
+	if s == nil || s.to != netip.AddrPortFrom(a, src.Port()) {
+		return false
+	}
+	i := slices.Index(s.pending, seq)
+	if i < 0 {
+		return false
+	}
+	s.pending = slices.Delete(s.pending, i, i+1)
 	restarted = s.known && s.rc != rc
 	s.rc, s.known = rc, true
 	s.awaiting, s.missed, s.down = false, 0, false
