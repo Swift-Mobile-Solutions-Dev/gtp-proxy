@@ -7,6 +7,12 @@
 //   - Mode 1B (simple-1b): top-level (control-plane) F-TEIDs are rewritten to
 //     the proxy's S8-C address and a proxy-owned TEID for the whole session
 //     lifecycle, while Bearer Context (user-plane) F-TEIDs stay untouched.
+//
+// and for Full Mode (full), which additionally rewrites the S5/S8-U F-TEIDs of
+// every Bearer Context (Create/Modify/Delete Session, Create/Update/Delete
+// Bearer, Downlink Data Notification) to proxy-owned U-TEIDs and programs a
+// session.DataplaneSync with the resulting GTP-U forwarding rules. Sessions
+// live in the sharded internal/session table.
 package gtpc
 
 import (
@@ -19,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
 // Default GTPv2 retransmission parameters (TS 29.274 §7.6: T3-RESPONSE and
@@ -43,7 +50,15 @@ type Options struct {
 	N3     int           // max retransmissions; default DefaultN3
 	// MaxTransactions caps tracked transactions; default DefaultMaxTransactions.
 	MaxTransactions int
+	// Dataplane receives GTP-U forwarding rules in Full Mode (default: none).
+	Dataplane session.DataplaneSync
+	// SessionSweepInterval is how often idle/pending sessions are reclaimed;
+	// default DefaultSessionSweep.
+	SessionSweepInterval time.Duration
 }
+
+// DefaultSessionSweep is the default session reclaim interval.
+const DefaultSessionSweep = 10 * time.Second
 
 // Stats are monotonically increasing engine counters.
 type Stats struct {
@@ -63,8 +78,11 @@ type Engine struct {
 	t3    time.Duration
 	n3    int
 	txns  *txnTable
-	sess  *sessionTable
+	sess  *session.Table
 	Stats Stats
+
+	sessSweep time.Duration
+	localSeq  atomic.Uint32 // origin ids of proxy-originated transactions
 }
 
 // New creates an Engine on an already bound UDP socket.
@@ -86,12 +104,19 @@ func New(conn *net.UDPConn, o Options) (*Engine, error) {
 		o.MaxTransactions = DefaultMaxTransactions
 	}
 	e.txns = newTxnTable(o.MaxTransactions)
-	e.sess = newSessionTable()
+	e.sess = session.New(session.Options{Dataplane: o.Dataplane})
+	e.sessSweep = o.SessionSweepInterval
+	if e.sessSweep <= 0 {
+		e.sessSweep = DefaultSessionSweep
+	}
 	return e, nil
 }
 
-// Sessions returns the number of active Mode 1B sessions.
-func (e *Engine) Sessions() int { return e.sess.len() }
+// Sessions returns the number of Mode 1B / Full sessions.
+func (e *Engine) Sessions() int { return e.sess.Len() }
+
+// SessionTable exposes the session table (lookups for the GTP-U relay).
+func (e *Engine) SessionTable() *session.Table { return e.sess }
 
 // Transactions returns the number of tracked transactions.
 func (e *Engine) Transactions() int { return e.txns.size() }
@@ -100,6 +125,8 @@ func (e *Engine) Transactions() int { return e.txns.size() }
 func (e *Engine) Run(ctx context.Context) error {
 	go func() {
 		<-ctx.Done()
+		// Session state is lost with the process: release the peers' side.
+		e.teardownAll(time.Now())
 		_ = e.conn.Close()
 	}()
 	go e.janitor(ctx)
@@ -125,12 +152,16 @@ func (e *Engine) janitor(ctx context.Context) {
 	}
 	tk := time.NewTicker(iv)
 	defer tk.Stop()
+	sk := time.NewTicker(e.sessSweep)
+	defer sk.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-tk.C:
 			e.sweep(now)
+		case now := <-sk.C:
+			e.sweepSessions(now)
 		}
 	}
 }
@@ -147,7 +178,10 @@ func (e *Engine) sweep(now time.Time) {
 		e.Stats.Expired.Add(1)
 		// A lost Create or Delete must not leave a session behind.
 		if x.sess != nil && (x.creating || x.msgType == msgDeleteSessionReq) {
-			e.sess.remove(x.sess)
+			e.sess.Remove(x.sess)
+		}
+		if x.sess != nil {
+			e.discard(x.sess, x.pending)
 		}
 		e.log.Debug("gtp-c transaction expired", "peer", x.out.peer, "type", x.msgType)
 	}
@@ -171,6 +205,23 @@ func sessionLimit(c *config.CompiledConfig) int {
 		return n
 	}
 	return DefaultMaxSessions
+}
+
+// advertiseU returns the address written into rewritten user-plane F-TEIDs:
+// listeners.gtp-u-advertise, else a specific gtp-u bind address, else the
+// C-plane advertise address (a single external proxy IP).
+func (e *Engine) advertiseU(c *config.CompiledConfig) (netip.Addr, bool) {
+	if s := c.Config.Listeners.GTPUAdvertise; s != "" {
+		if a, err := netip.ParseAddr(s); err == nil {
+			return a.Unmap(), true
+		}
+	}
+	if host, _, err := net.SplitHostPort(c.Config.Listeners.GTPU); err == nil {
+		if a, err := netip.ParseAddr(host); err == nil && !a.IsUnspecified() {
+			return a.Unmap(), true
+		}
+	}
+	return e.advertise(c)
 }
 
 // advertise returns the address written into rewritten F-TEIDs.

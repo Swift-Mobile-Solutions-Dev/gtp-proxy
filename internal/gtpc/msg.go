@@ -16,6 +16,8 @@ const (
 	msgCreateSessionResp    = message.MsgTypeCreateSessionResponse
 	msgDeleteSessionReq     = message.MsgTypeDeleteSessionRequest
 	msgDeleteSessionResp    = message.MsgTypeDeleteSessionResponse
+	msgCreateBearerReq      = message.MsgTypeCreateBearerRequest
+	msgDeleteBearerReq      = message.MsgTypeDeleteBearerRequest
 )
 
 // Cause values (TS 29.274 table 8.4-1).
@@ -38,6 +40,7 @@ var relayed = map[uint8]bool{
 	95: true, 96: false, // Create Bearer
 	97: true, 98: false, // Update Bearer
 	99: true, 100: false, // Delete Bearer
+	176: true, 177: false, // Downlink Data Notification / Acknowledge
 }
 
 // toAddr converts a net.IP to a netip.Addr.
@@ -98,17 +101,10 @@ func rewriteFTEIDs(ies []*ie.IE, local netip.Addr, teid uint32) (orig *ie.FullyQ
 		if orig == nil {
 			orig = f
 		}
-		var v4, v6 net.IP
-		if local.Is4() {
-			v4 = net.IP(local.AsSlice())
-		} else {
-			v6 = net.IP(local.AsSlice())
-		}
-		nf := ie.NewFullyQualifiedTEIDNetIP(f.InterfaceType, teid, v4, v6)
+		nf := newFTEID(f.InterfaceType, i.Instance(), local, teid)
 		if nf == nil {
 			continue
 		}
-		nf.SetInstance(i.Instance())
 		ies[idx] = nf
 		n++
 	}

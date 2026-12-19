@@ -34,6 +34,9 @@ func (c *Config) Validate() error {
 	if c.Security.MaxSessions < 0 {
 		add("security.max_sessions must be >= 0")
 	}
+	if c.Security.SessionIdleTTL < 0 {
+		add("security.session_idle_ttl must be >= 0")
+	}
 	if c.Security.DefaultRateLimitPPS < 0 {
 		add("security.default_rate_limit_pps must be >= 0")
 	}
@@ -89,6 +92,11 @@ func (c *Config) validateListeners(add func(string, ...any)) {
 	if a := c.Listeners.GTPCAdvertise; a != "" {
 		if _, err := netip.ParseAddr(a); err != nil {
 			add("listeners.gtp-c-advertise %q: %v", a, err)
+		}
+	}
+	if a := c.Listeners.GTPUAdvertise; a != "" {
+		if _, err := netip.ParseAddr(a); err != nil {
+			add("listeners.gtp-u-advertise %q: %v", a, err)
 		}
 	}
 	if c.Listeners.GTPU == "" {

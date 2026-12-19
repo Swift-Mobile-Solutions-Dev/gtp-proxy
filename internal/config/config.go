@@ -50,6 +50,11 @@ type Listeners struct {
 	// GTPCAdvertise is the IP address written into rewritten C-plane F-TEIDs
 	// (simple-1b). Optional when gtp-c binds a specific address.
 	GTPCAdvertise string `yaml:"gtp-c-advertise,omitempty"`
+
+	// GTPUAdvertise is the IP address written into rewritten user-plane
+	// F-TEIDs (full mode). Defaults to a specific gtp-u bind address, then to
+	// the C-plane advertise address.
+	GTPUAdvertise string `yaml:"gtp-u-advertise,omitempty"`
 }
 
 // Peer is a named roaming peer.
@@ -80,8 +85,11 @@ type Route struct {
 type Security struct {
 	EnforcePeerAllowlist bool `yaml:"enforce_peer_allowlist"`
 	MaxSessions          int  `yaml:"max_sessions"`
-	DefaultRateLimitPPS  int  `yaml:"default_rate_limit_pps"`
-	StrictIMSIValidation bool `yaml:"strict_imsi_validation"`
+	// SessionIdleTTL reclaims (and tears down) sessions with no activity for
+	// this long. 0 disables idle cleanup.
+	SessionIdleTTL       time.Duration `yaml:"session_idle_ttl,omitempty"`
+	DefaultRateLimitPPS  int           `yaml:"default_rate_limit_pps"`
+	StrictIMSIValidation bool          `yaml:"strict_imsi_validation"`
 }
 
 // Reload configures optional HTTP config-pull. The bearer token is read from

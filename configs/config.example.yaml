@@ -10,6 +10,9 @@ listeners:
   # simple-1b: address written into rewritten C-plane F-TEIDs. Optional when
   # gtp-c binds a specific IP (required with a wildcard bind).
   # gtp-c-advertise: 192.0.2.100
+  # full mode: address written into rewritten S8-U F-TEIDs. Defaults to a
+  # specific gtp-u bind IP, then to gtp-c-advertise.
+  # gtp-u-advertise: 192.0.2.100
 
 peers:
   - name: roaming-partner-a
@@ -46,6 +49,9 @@ routes:
 security:
   enforce_peer_allowlist: true
   max_sessions: 100000
+  # Tear down sessions idle for this long (0 = disabled). GTP-U activity only
+  # counts once the userspace relay (#4) reports it.
+  # session_idle_ttl: 24h
   default_rate_limit_pps: 1000
   strict_imsi_validation: true
 
