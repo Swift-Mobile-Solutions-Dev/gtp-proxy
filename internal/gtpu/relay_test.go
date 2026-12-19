@@ -90,8 +90,18 @@ func TestForwardRewritesTEID(t *testing.T) {
 	if binary.BigEndian.Uint32(got[4:8]) != 0x200 || string(got[8:]) != "hello" {
 		t.Fatalf("bad forwarded packet % x", got)
 	}
-	if r.Stats.TxPackets.Load() != 1 || r.Stats.RxPackets.Load() != 1 || touched.Load() != 0x100 {
-		t.Fatalf("stats/touch: %+v touched=%x", &r.Stats, touched.Load())
+	// The worker updates counters and calls OnActivity after the send, so
+	// poll briefly instead of asserting right after the packet arrives.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s := r.Snapshot()
+		if s.TxPackets == 1 && s.RxPackets == 1 && touched.Load() == 0x100 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stats/touch: rx=%d tx=%d touched=%x", s.RxPackets, s.TxPackets, touched.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	r.Delete(0x100)
 	if r.Rules() != 0 {
@@ -123,7 +133,7 @@ func TestUnknownTEIDErrorIndication(t *testing.T) {
 		t.Fatalf("teid = %x ok=%v", teid, ok)
 	}
 	if r.Stats.DropUnknownTEID.Load() != 1 || r.Stats.ErrIndSent.Load() != 1 {
-		t.Fatalf("stats %+v", &r.Stats)
+		t.Fatalf("unknown_teid=%d err_ind=%d", r.Stats.DropUnknownTEID.Load(), r.Stats.ErrIndSent.Load())
 	}
 }
 
