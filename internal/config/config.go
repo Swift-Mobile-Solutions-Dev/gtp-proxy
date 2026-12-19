@@ -136,21 +136,6 @@ func readFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// UsesSimple reports whether the global mode or any route override is a
-// Simple Mode (1A/1B), i.e. whether the GTPv2-C simple engine is needed.
-func (c *Config) UsesSimple() bool {
-	simple := func(m string) bool { return m == ModeSimple1a || m == ModeSimple1b }
-	if simple(c.Mode) {
-		return true
-	}
-	for _, r := range c.Routes {
-		if simple(r.Mode) {
-			return true
-		}
-	}
-	return false
-}
-
 func (c *Config) applyDefaults() {
 	if c.Listeners.GTPC == "" {
 		c.Listeners.GTPC = DefaultGTPCAddr

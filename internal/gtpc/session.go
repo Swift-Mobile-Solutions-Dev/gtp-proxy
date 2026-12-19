@@ -60,14 +60,18 @@ func (t *sessionTable) reserve(sgw, pgw netip.AddrPort, sgwTEID uint32, limit in
 }
 
 // activate completes a pending session once the PGW answered, allocating the
-// SGW-facing TEID.
-func (t *sessionTable) activate(s *session, pgwTEID uint32) uint32 {
+// SGW-facing TEID. It returns ok=false when the session is no longer
+// registered (e.g. removed by the janitor), leaving the table untouched.
+func (t *sessionTable) activate(s *session, pgwTEID uint32) (uint32, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.byID[s.pgwFacing] != s || s.sgwFacing != 0 {
+		return 0, false
+	}
 	s.pgwTEID = pgwTEID
 	s.sgwFacing = t.allocTEIDLocked()
 	t.byID[s.sgwFacing] = s
-	return s.sgwFacing
+	return s.sgwFacing, true
 }
 
 // remove deletes the session and all of its TEID entries.

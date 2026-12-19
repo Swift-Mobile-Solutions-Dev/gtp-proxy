@@ -35,7 +35,9 @@ func newEndpoint(t *testing.T) *endpoint {
 	return &endpoint{t: t, conn: c}
 }
 
-func (e *endpoint) addr() netip.AddrPort { return normalize(e.conn.LocalAddr().(*net.UDPAddr).AddrPort()) }
+func (e *endpoint) addr() netip.AddrPort {
+	return normalize(e.conn.LocalAddr().(*net.UDPAddr).AddrPort())
+}
 
 func (e *endpoint) send(to netip.AddrPort, m message.Message) {
 	e.t.Helper()

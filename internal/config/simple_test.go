@@ -5,34 +5,6 @@ import (
 	"testing"
 )
 
-func TestUsesSimple(t *testing.T) {
-	const backend = "backends:\n  - name: b1\n    control: \"192.0.2.10:2123\"\n"
-	const route = "routes:\n  - imsi_prefix: \"00101\"\n    backend: b1\n"
-	for _, tc := range []struct {
-		name string
-		yml  string
-		want bool
-	}{
-		{"global 1a", "mode: simple-1a\n" + backend + route, true},
-		{"global 1b", "mode: simple-1b\n" + backend + route, true},
-		{"full without overrides", validYAML, false},
-		{"route override 1b", "mode: simple-1a\n" + backend + "routes:\n  - imsi_prefix: \"00101\"\n    backend: b1\n    mode: simple-1b\n", true},
-		{"full with simple route", "mode: full\nlisteners: {gtp-u: \":2152\"}\n" + backend +
-			"routes:\n  - imsi_prefix: \"00101\"\n    backend: b1\n    mode: simple-1a\n", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, err := Parse([]byte(tc.yml))
-			if err != nil {
-				// "full" needs user_plane; tolerate by skipping that case's parse detail.
-				t.Fatalf("parse: %v", err)
-			}
-			if got := c.UsesSimple(); got != tc.want {
-				t.Fatalf("UsesSimple = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestGTPCAdvertiseValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

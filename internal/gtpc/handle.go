@@ -212,7 +212,10 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	teid := g.Header.TEID
 	if s := x.sess; s != nil {
 		teid = x.respTEID
-		e.rewriteResponse(g, x, cause)
+		if !e.rewriteResponse(g, x, cause) {
+			e.Stats.Dropped.Add(1)
+			return
+		}
 	}
 	b, err := build(g.Header.Type, g.Header.HasTEID(), teid, x.origin.seq, g.IEs)
 	if err != nil {
@@ -224,20 +227,24 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	e.send(b, x.origin.peer)
 }
 
-// rewriteResponse applies Mode 1B session logic to a response in place.
-func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8) {
+// rewriteResponse applies Mode 1B session logic to a response in place. It
+// returns false when the response must not be relayed (session already gone).
+func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8) bool {
 	s := x.sess
 	if x.creating {
 		sender := senderFTEID(g.IEs)
 		if !accepted(cause) || sender == nil {
 			e.sess.remove(s)
-			return
+			return true
 		}
-		sgwFacing := e.sess.activate(s, sender.TEIDGREKey)
+		sgwFacing, ok := e.sess.activate(s, sender.TEIDGREKey)
+		if !ok {
+			return false
+		}
 		if adv, ok := e.advertise(e.cfg()); ok {
 			rewriteFTEIDs(g.IEs, adv, sgwFacing)
 		}
-		return
+		return true
 	}
 	// Responder is the PGW for SGW-originated requests, and vice versa; the
 	// F-TEID it announces must point at the proxy-owned TEID facing the
@@ -256,4 +263,5 @@ func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8) {
 	if g.Header.Type == msgDeleteSessionResp && (accepted(cause) || cause == causeContextNotFound) {
 		e.sess.remove(s)
 	}
+	return true
 }
