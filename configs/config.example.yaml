@@ -7,6 +7,9 @@ listeners:
   gtp-c: ":2123"
   gtp-u: ":2152" # required in full mode
   admin: ":9090"
+  # simple-1b: address written into rewritten C-plane F-TEIDs. Optional when
+  # gtp-c binds a specific IP (required with a wildcard bind).
+  # gtp-c-advertise: 192.0.2.100
 
 peers:
   - name: roaming-partner-a

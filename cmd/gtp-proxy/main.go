@@ -6,11 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpc"
 )
 
 // version is overridden at build time via -ldflags "-X main.version=...".
@@ -55,7 +57,31 @@ func run(args []string, stdout, stderr *os.File) int {
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 
-	log.Info("gtp-proxy started", "version", version, "mode", mgr.Current().Config.Mode)
+	cur := mgr.Current().Config
+	// The bind address is fixed at startup; reloads change routing, modes and
+	// limits only. The engine always runs so a reload that adds a simple-mode
+	// route is served without a restart.
+	addr, err := net.ResolveUDPAddr("udp", cur.Listeners.GTPC)
+	var conn *net.UDPConn
+	if err == nil {
+		conn, err = net.ListenUDP("udp", addr)
+	}
+	if err != nil {
+		log.Error("gtp-c listen failed", "addr", cur.Listeners.GTPC, "error", err)
+		return 1
+	}
+	eng, err := gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log})
+	if err != nil {
+		log.Error("gtp-c engine failed", "error", err)
+		return 1
+	}
+	go func() {
+		if err := eng.Run(ctx); err != nil {
+			log.Error("gtp-c engine stopped", "error", err)
+		}
+	}()
+
+	log.Info("gtp-proxy started", "version", version, "mode", cur.Mode)
 	mgr.Run(ctx, hup) // blocks until shutdown; listeners are added in later milestones
 	log.Info("shutting down")
 	return 0

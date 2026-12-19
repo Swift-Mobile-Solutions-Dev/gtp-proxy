@@ -46,6 +46,10 @@ type Listeners struct {
 	GTPC  string `yaml:"gtp-c"` // GTPv2-C, default :2123
 	GTPU  string `yaml:"gtp-u"` // GTPv1-U, e.g. :2152; required in full mode
 	Admin string `yaml:"admin"` // admin/metrics HTTP, default :9090
+
+	// GTPCAdvertise is the IP address written into rewritten C-plane F-TEIDs
+	// (simple-1b). Optional when gtp-c binds a specific address.
+	GTPCAdvertise string `yaml:"gtp-c-advertise,omitempty"`
 }
 
 // Peer is a named roaming peer.
@@ -130,6 +134,21 @@ func readFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("config: read %s: %w", path, err)
 	}
 	return data, nil
+}
+
+// UsesSimple reports whether the global mode or any route override is a
+// Simple Mode (1A/1B), i.e. whether the GTPv2-C simple engine is needed.
+func (c *Config) UsesSimple() bool {
+	simple := func(m string) bool { return m == ModeSimple1a || m == ModeSimple1b }
+	if simple(c.Mode) {
+		return true
+	}
+	for _, r := range c.Routes {
+		if simple(r.Mode) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) applyDefaults() {
