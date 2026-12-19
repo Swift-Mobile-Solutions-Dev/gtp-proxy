@@ -59,8 +59,12 @@ jobs:
           allowed_bots: claude
           base_branch: main
           use_commit_signing: true
+          # claude[bot]'s own PRs are not recognized as having write access by the action's
+          # collaborator check on a public repo, which otherwise denies Bash(go:*). Keep
+          # untrusted-PR restrictions enabled for all other (external/fork) PR authors.
+          restrict_untrusted_prs: ${{ github.event.issue.user.login != 'claude[bot]' && github.event.pull_request.user.login != 'claude[bot]' }}
           additional_permissions: |
             actions: read
           claude_args: |
-            --allowedTools "Bash(go:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr edit:*),Bash(gh pr checks:*)"
+            --allowedTools "Bash(go:*),Bash(gofmt:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr edit:*),Bash(gh pr checks:*)"
             --append-system-prompt "Follow CLAUDE.md rules. Open pull requests against main. Always run go vet ./... and go test -race -count=1 ./... before opening or updating a PR. When starting from an issue, ALWAYS open the PR yourself with gh pr create --base main before stopping. Do not merge PRs yourself and never edit .github/workflows/*. If a PR is closed, stop."
