@@ -3,38 +3,46 @@ package gtpc
 import (
 	"errors"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/guard"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 	"github.com/wmnsk/go-gtp/gtpv2/ie"
 	"github.com/wmnsk/go-gtp/gtpv2/message"
 )
 
-const causeMandatoryIEMissing = 70
+const (
+	causeMandatoryIEMissing = 70
+	causeInvalidFormat      = 68
+)
 
 // handle processes one datagram. buf is only valid for the duration of the call.
 func (e *Engine) handle(buf []byte, src netip.AddrPort, now time.Time) {
 	g, err := message.ParseGeneric(buf)
 	if err != nil || g.Header.Version() != 2 || g.Header.IsPiggybacking() {
-		e.Stats.Dropped.Add(1)
+		e.drop(metrics.CauseMalformed, src.Addr())
 		return
 	}
 	cfg := e.cfg()
 	if cfg == nil {
-		e.Stats.Dropped.Add(1)
+		e.drop(metrics.CauseNoConfig, src.Addr())
 		return
 	}
 	t := g.Header.Type
 	switch {
 	case t == msgEchoRequest:
+		e.observeRecovery(g.IEs, src, now)
 		e.echo(g, src)
 	case t == msgEchoResponse:
+		e.observeRecovery(g.IEs, src, now)
 	default:
 		isReq, known := relayed[t]
 		switch {
 		case !known:
-			e.Stats.Dropped.Add(1)
+			e.drop(metrics.CauseUnsupported, src.Addr())
 		case isReq:
 			e.handleRequest(g, src, cfg, now)
 		default:
@@ -43,8 +51,37 @@ func (e *Engine) handle(buf []byte, src netip.AddrPort, now time.Time) {
 	}
 }
 
+// drop accounts a dropped message.
+func (e *Engine) drop(cause string, src netip.Addr) {
+	e.Stats.Dropped.Add(1)
+	e.m.Drop(cause, e.peerName(src))
+}
+
+// forwarded accounts a relayed message, attributed to the requesting peer.
+func (e *Engine) forwarded(origin netip.Addr) {
+	e.Stats.Forwarded.Add(1)
+	e.m.Routed(e.peerName(origin))
+}
+
+// allow applies the per-peer token bucket (FS.20). Configured peers use their
+// rate_limit_pps (or security.default_rate_limit_pps); Create Session
+// Requests from unlisted sources share one "unknown" bucket at the default
+// rate. Traffic from backends is not limited here.
+func (e *Engine) allow(cfg *config.CompiledConfig, src netip.AddrPort, t uint8, now time.Time) bool {
+	pps, key := cfg.Config.Security.DefaultRateLimitPPS, metrics.UnknownPeer
+	if p, ok := cfg.PeerFor(src.Addr()); ok {
+		key = p.Name
+		if p.RateLimitPPS > 0 {
+			pps = p.RateLimitPPS
+		}
+	} else if t != msgCreateSessionRequest {
+		return true
+	}
+	return e.lim.Allow(key, pps, now)
+}
+
 func (e *Engine) echo(g *message.Generic, src netip.AddrPort) {
-	b, err := build(msgEchoResponse, false, 0, g.Header.SequenceNumber, []*ie.IE{ie.NewRecovery(0)})
+	b, err := build(msgEchoResponse, false, 0, g.Header.SequenceNumber, []*ie.IE{ie.NewRecovery(e.ownRC)})
 	if err == nil {
 		e.send(b, src)
 	}
@@ -52,7 +89,13 @@ func (e *Engine) echo(g *message.Generic, src netip.AddrPort) {
 
 // reject answers a request locally with the given cause.
 func (e *Engine) reject(src netip.AddrPort, reqType uint8, teid, seq uint32, cause uint8) {
+	e.rejectWhy("cause_"+strconv.Itoa(int(cause)), src, reqType, teid, seq, cause)
+}
+
+// rejectWhy is reject with an explicit metrics label.
+func (e *Engine) rejectWhy(why string, src netip.AddrPort, reqType uint8, teid, seq uint32, cause uint8) {
 	e.Stats.Rejected.Add(1)
+	e.m.Reject(why, e.peerName(src.Addr()))
 	b, err := build(reqType+1, true, teid, seq, []*ie.IE{ie.NewCause(cause, 0, 0, 0, nil)})
 	if err == nil {
 		e.send(b, src)
@@ -60,6 +103,10 @@ func (e *Engine) reject(src netip.AddrPort, reqType uint8, teid, seq uint32, cau
 }
 
 func (e *Engine) handleRequest(g *message.Generic, src netip.AddrPort, cfg *config.CompiledConfig, now time.Time) {
+	if !e.allow(cfg, src, g.Header.Type, now) {
+		e.drop(metrics.CauseRateLimited, src.Addr())
+		return
+	}
 	origin := txnKey{src, g.Header.SequenceNumber}
 	if x := e.txns.byOrigin(origin, g.Header.Type); x != nil {
 		// Originator retransmission: replay the answer or re-forward.
@@ -88,7 +135,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	}
 	if cfg.Config.Security.EnforcePeerAllowlist {
 		if _, ok := cfg.PeerFor(src.Addr()); !ok {
-			e.Stats.Dropped.Add(1)
+			e.drop(metrics.CauseNotAllowed, src.Addr())
 			e.log.Warn("create session from peer outside allowlist", "src", src)
 			return
 		}
@@ -96,6 +143,14 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	imsi, apn, ok := imsiAPN(g.IEs)
 	if !ok || sender == nil {
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeMandatoryIEMissing)
+		return
+	}
+	if cfg.Config.Security.StrictIMSIValidation && !guard.ValidIMSI(imsi) {
+		e.rejectWhy(metrics.RejectInvalidIMSI, src, msgCreateSessionRequest, peerTEID, seq, causeInvalidFormat)
+		return
+	}
+	if !cfg.PLMNAllowed(imsi) {
+		e.rejectWhy(metrics.RejectPLMN, src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 		return
 	}
 	m, ok := cfg.Matcher.Lookup(imsi, apn)
@@ -110,7 +165,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	}
 	pgw = normalize(pgw)
 
-	x := &txn{origin: txnKey{src, seq}, msgType: msgCreateSessionRequest, respTEID: peerTEID, fromSGW: true}
+	x := &txn{origin: txnKey{src, seq}, msgType: msgCreateSessionRequest, respTEID: peerTEID, fromSGW: true, started: now}
 	ies := g.IEs
 	var plan *bearerPlan
 	if m.Mode != config.ModeSimple1a {
@@ -127,6 +182,11 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 			return
 		}
+		// Track both peers for Echo, and check the SGW's Recovery before the
+		// new session exists so a restart does not purge it.
+		e.rec.Track(src, now)
+		e.rec.Track(pgw, now)
+		e.observeRecovery(ies, src, now)
 		s, err := e.sess.Reserve(session.NewParams{
 			IMSI: imsi, APN: apn, Full: full, SGW: src, PGW: pgw,
 			SGWCTEID: peerTEID, Limit: sessionLimit(cfg), Now: now,
@@ -159,7 +219,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		if errors.Is(err, errTxnTableFull) {
 			// Drop rather than answer: replying to a possibly spoofed source
 			// would turn the proxy into a reflector.
-			e.Stats.Dropped.Add(1)
+			e.drop(metrics.CauseTxnFull, src.Addr())
 			e.log.Warn("transaction table full, dropping create session", "src", src)
 			return
 		}
@@ -169,7 +229,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	if plan != nil {
 		e.apply(x.sess, plan)
 	}
-	e.Stats.Forwarded.Add(1)
+	e.forwarded(src.Addr())
 	e.send(x.fwd, pgw)
 }
 
@@ -187,7 +247,7 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 	peer, peerTEID, dest, destTEID, local := v.Peer[from], v.PeerC[from], v.Peer[to], v.PeerC[to], v.ProxyC[to]
 	fromSGW := from == session.SGW
 	if peer != src {
-		e.Stats.Dropped.Add(1)
+		e.drop(metrics.CauseSpoofed, src.Addr())
 		e.log.Warn("session request from unexpected source", "src", src, "expected", peer)
 		return
 	}
@@ -219,7 +279,7 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 			e.discard(s, plan.pending)
 		}
 		if errors.Is(err, errTxnTableFull) {
-			e.Stats.Dropped.Add(1)
+			e.drop(metrics.CauseTxnFull, src.Addr())
 			e.log.Warn("transaction table full, dropping session request", "src", src)
 			return
 		}
@@ -232,7 +292,7 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 	if plan != nil {
 		e.apply(s, plan)
 	}
-	e.Stats.Forwarded.Add(1)
+	e.forwarded(src.Addr())
 	e.send(x.fwd, dest)
 }
 
@@ -240,9 +300,10 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time.Time) {
 	x := e.txns.byOutbound(txnKey{src, g.Header.SequenceNumber})
 	if x == nil || g.Header.Type != x.msgType+1 {
-		e.Stats.Dropped.Add(1)
+		e.drop(metrics.CauseUnknownTxn, src.Addr())
 		return
 	}
+	e.observeRecovery(g.IEs, src, now)
 	if x.internal {
 		e.txns.expire(x) // proxy-originated teardown: nothing to relay
 		return
@@ -256,17 +317,20 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	if s := x.sess; s != nil {
 		teid = x.respTEID
 		if !e.rewriteResponse(g, x, cause, now) {
-			e.Stats.Dropped.Add(1)
+			e.drop(metrics.CauseInternal, src.Addr())
 			return
 		}
 	}
 	b, err := build(g.Header.Type, g.Header.HasTEID(), teid, x.origin.seq, g.IEs)
 	if err != nil {
-		e.Stats.Dropped.Add(1)
+		e.drop(metrics.CauseInternal, src.Addr())
 		return
 	}
 	e.txns.complete(x, b, now)
-	e.Stats.Forwarded.Add(1)
+	if !x.started.IsZero() {
+		e.m.ObserveCreateSession(now.Sub(x.started))
+	}
+	e.forwarded(x.origin.peer.Addr())
 	e.send(b, x.origin.peer)
 }
 

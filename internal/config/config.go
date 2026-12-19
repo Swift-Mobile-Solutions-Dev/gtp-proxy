@@ -90,6 +90,9 @@ type Security struct {
 	SessionIdleTTL       time.Duration `yaml:"session_idle_ttl,omitempty"`
 	DefaultRateLimitPPS  int           `yaml:"default_rate_limit_pps"`
 	StrictIMSIValidation bool          `yaml:"strict_imsi_validation"`
+	// AllowedPLMNs restricts Create Session Requests to subscribers whose IMSI
+	// starts with one of these MCC+MNC values (5 or 6 digits). Empty = any.
+	AllowedPLMNs []string `yaml:"allowed_plmns,omitempty"`
 }
 
 // Reload configures optional HTTP config-pull. The bearer token is read from

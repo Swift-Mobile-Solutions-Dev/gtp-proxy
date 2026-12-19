@@ -41,7 +41,8 @@ type txn struct {
 	// swallowed instead of relayed.
 	internal bool
 
-	fwd      []byte // marshalled request as sent to the destination
+	started  time.Time // Create Session Request receipt, for latency metrics
+	fwd      []byte    // marshalled request as sent to the destination
 	sentAt   time.Time
 	retries  int
 	response []byte // cached response sent to the origin, once complete

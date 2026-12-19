@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/admin"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpc"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpu"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
@@ -73,6 +76,14 @@ func run(args []string, stdout, stderr *os.File) int {
 		log.Error("gtp-c listen failed", "addr", cur.Listeners.GTPC, "error", err)
 		return 1
 	}
+	// Admin (/metrics, /healthz, /readyz) is bound up front so a port clash
+	// fails startup; it reports not-ready until everything is running.
+	aln, err := net.Listen("tcp", cur.Listeners.Admin)
+	if err != nil {
+		log.Error("admin listen failed", "addr", cur.Listeners.Admin, "error", err)
+		return 1
+	}
+	m := metrics.New()
 	// The GTP-U relay is the Full Mode dataplane. Like the bind address, it is
 	// only started at startup.
 	var eng *gtpc.Engine
@@ -93,6 +104,15 @@ func run(args []string, stdout, stderr *os.File) int {
 			OnActivity: func(teid uint32, now time.Time) {
 				eng.SessionTable().TouchU(teid, now)
 			},
+			Metrics: m,
+			EchoIntervalFor: func(a netip.Addr) time.Duration {
+				if p, ok := mgr.Current().PeerFor(a); ok {
+					return p.EchoInterval
+				}
+				return 0
+			},
+			// A GTP-U peer whose Recovery changed lost its tunnels.
+			OnPeerRestart: func(a netip.Addr) { eng.PurgePeer(a, metrics.PlaneUser) },
 		})
 		if err != nil {
 			log.Error("gtp-u relay failed", "error", err)
@@ -100,11 +120,24 @@ func run(args []string, stdout, stderr *os.File) int {
 		}
 		dp = relay
 	}
-	eng, err = gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log, Dataplane: dp})
+	eng, err = gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log, Dataplane: dp, Metrics: m})
 	if err != nil {
 		log.Error("gtp-c engine failed", "error", err)
 		return 1
 	}
+	m.SetSessionsFunc(eng.Sessions)
+	if relay != nil {
+		m.SetGTPUSource(func() metrics.GTPUCounters { return gtpuCounters(&relay.Stats) })
+	}
+	m.ConfigLoaded(mgr.Current().LoadedAt)
+	mgr.Subscribe(func(_, n *config.CompiledConfig) { m.ConfigLoaded(n.LoadedAt) })
+
+	adm := admin.New(aln, m, log)
+	go func() {
+		if err := adm.Run(ctx); err != nil {
+			log.Error("admin server stopped", "error", err)
+		}
+	}()
 	if relay != nil {
 		go func() {
 			if err := relay.Run(ctx); err != nil {
@@ -118,7 +151,8 @@ func run(args []string, stdout, stderr *os.File) int {
 		}
 	}()
 
-	log.Info("gtp-proxy started", "version", version, "mode", cur.Mode)
+	adm.SetReady(true)
+	log.Info("gtp-proxy started", "version", version, "mode", cur.Mode, "admin", adm.Addr().String())
 	mgr.Run(ctx, hup) // blocks until shutdown; listeners are added in later milestones
 	log.Info("shutting down")
 	return 0

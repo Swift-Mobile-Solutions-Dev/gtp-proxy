@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,9 +26,13 @@ type endpoint struct {
 	conn *net.UDPConn
 }
 
-func newEndpoint(t *testing.T) *endpoint {
+func newEndpoint(t *testing.T) *endpoint { return newEndpointAt(t, 1) }
+
+// newEndpointAt binds 127.0.0.<last>, letting tests give the SGW and the PGW
+// distinct peer addresses.
+func newEndpointAt(t *testing.T, last byte) *endpoint {
 	t.Helper()
-	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, last)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +93,12 @@ func newRig(t *testing.T, mode string, maxSessions int, opts func(*Options)) *ri
 // newRigYAML is newRig with extra top-level YAML (e.g. a listeners block).
 func newRigYAML(t *testing.T, mode string, maxSessions int, extra string, opts func(*Options)) *rig {
 	t.Helper()
-	sgw, pgw := newEndpoint(t), newEndpoint(t)
+	sgw, pgw := newEndpointAt(t, 1), newEndpointAt(t, 2)
+	// extra may carry its own security block (FS.20 tests).
+	sec := fmt.Sprintf("security:\n  max_sessions: %d", maxSessions)
+	if strings.Contains(extra, "security:") {
+		sec = ""
+	}
 	yml := fmt.Sprintf(`
 mode: %s
 backends:
@@ -98,10 +108,9 @@ backends:
 routes:
   - imsi_prefix: "00101"
     backend: pgw-a
-security:
-  max_sessions: %d
 %s
-`, mode, pgw.addr(), maxSessions, extra)
+%s
+`, mode, pgw.addr(), sec, extra)
 	c, err := config.Parse([]byte(yml))
 	if err != nil {
 		t.Fatal(err)

@@ -25,6 +25,9 @@ import (
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/guard"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/recovery"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
@@ -55,6 +58,14 @@ type Options struct {
 	// SessionSweepInterval is how often idle/pending sessions are reclaimed;
 	// default DefaultSessionSweep.
 	SessionSweepInterval time.Duration
+	// Metrics receives counters and latencies (optional).
+	Metrics *metrics.Metrics
+	// EchoInterval is the default Echo period for peers without their own
+	// echo_interval; default recovery.DefaultInterval.
+	EchoInterval time.Duration
+	// Recovery is the restart counter advertised in Echo messages; default
+	// derived from the start time so a restarted proxy changes it.
+	Recovery *uint8
 }
 
 // DefaultSessionSweep is the default session reclaim interval.
@@ -68,6 +79,7 @@ type Stats struct {
 	Duplicates  atomic.Uint64
 	Retransmits atomic.Uint64
 	Expired     atomic.Uint64
+	Purged      atomic.Uint64 // sessions removed after a peer restart
 }
 
 // Engine is the Simple Mode GTPv2-C relay.
@@ -83,6 +95,13 @@ type Engine struct {
 
 	sessSweep time.Duration
 	localSeq  atomic.Uint32 // origin ids of proxy-originated transactions
+
+	m       *metrics.Metrics
+	lim     *guard.Limiter
+	rec     *recovery.Tracker
+	echoIv  time.Duration
+	ownRC   uint8
+	echoSeq atomic.Uint32
 }
 
 // New creates an Engine on an already bound UDP socket.
@@ -105,6 +124,15 @@ func New(conn *net.UDPConn, o Options) (*Engine, error) {
 	}
 	e.txns = newTxnTable(o.MaxTransactions)
 	e.sess = session.New(session.Options{Dataplane: o.Dataplane})
+	e.m, e.lim, e.rec = o.Metrics, guard.NewLimiter(), recovery.New(0)
+	e.echoIv = o.EchoInterval
+	if e.echoIv <= 0 {
+		e.echoIv = recovery.DefaultInterval
+	}
+	e.ownRC = uint8(time.Now().Unix())
+	if o.Recovery != nil {
+		e.ownRC = *o.Recovery
+	}
 	e.sessSweep = o.SessionSweepInterval
 	if e.sessSweep <= 0 {
 		e.sessSweep = DefaultSessionSweep
@@ -130,6 +158,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		_ = e.conn.Close()
 	}()
 	go e.janitor(ctx)
+	go e.echoLoop(ctx)
 
 	buf := make([]byte, 65535)
 	for {
