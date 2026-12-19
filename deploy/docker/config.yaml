@@ -1,0 +1,27 @@
+# Demo topology for docker-compose.yml. RFC 5737 addresses only.
+mode: full
+
+listeners:
+  gtp-c: "0.0.0.0:2123"
+  gtp-u: "0.0.0.0:2152"
+  gtp-c-advertise: 203.0.113.10
+  gtp-u-advertise: 203.0.113.10
+  admin: "0.0.0.0:9090" # unauthenticated: never publish beyond the demo network
+
+backends:
+  - name: pgw-a
+    control: "203.0.113.21:2123"
+    user_plane: 203.0.113.21
+  - name: pgw-b
+    control: "203.0.113.22:2123"
+    user_plane: 203.0.113.22
+
+routes:
+  - imsi_prefix: "00101"
+    backend: pgw-a
+  - imsi_prefix: "99999"
+    backend: pgw-b
+
+security:
+  enforce_peer_allowlist: false
+  max_sessions: 10000

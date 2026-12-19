@@ -1,0 +1,6 @@
+apiVersion: v2
+name: gtp-proxy
+description: GTPv2-C / GTPv1-U roaming proxy
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
