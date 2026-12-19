@@ -10,7 +10,7 @@ This suite is designed as **modular, standalone Go components** so an operator c
 
 | Phase | Target | Component / Scope | Repository | Status |
 |-------|--------|-------------------|------------|--------|
-| **Phase 1** | **v0.1** | **GTP Proxy (`S8`)** — Simple (1A/1B) + Full modes, YAML/HTTP hot-reload, Echo/Recovery, FS.20 baseline, Prometheus, packaging & E2E interop | `gtp-proxy` | **In Progress** (4/6 merged, #5 in review) |
+| **Phase 1** | **v0.1** | **GTP Proxy (`S8`)** — Simple (1A/1B) + Full modes, YAML/HTTP hot-reload, Echo/Recovery, FS.20 baseline, Prometheus, packaging & E2E interop | `gtp-proxy` | **In Progress** (5/6 merged, #6 in progress) |
 | **Phase 2** | **v0.2** | **Shared Control-Plane Module** — Config Web GUI, pluggable SQL DB / YAML / HTTP config backends & Monitoring Pack (+ optional eBPF/XDP GTP-U offload in `gtp-proxy`) | `roaming-core` | Planned |
 | **Phase 3** | **v0.3** | **DRA (`S6a`/`S6d` Diameter Routing Agent)** — IMSI-range routing preserving sponsor `Origin-Realm`/`Origin-Host` | `diameter-dra` | Planned |
 | **Phase 4** | **v0.4** | **STP / SS7 SIGTRAN MAP Router** — `M3UA`/`SCCP`/`TCAP`/`MAP` IMSI & Global Title routing for 2G/3G roaming and MAP SMS | `ss7-stp` | Planned |
@@ -56,8 +56,8 @@ Build a clean, standalone, carrier-grade open-source **GTPv2-C (3GPP TS 29.274)*
 | 2 | GTPv2-C Simple Mode (Mode 1B & Mode 1A) | [#2](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/2) | Merged ([#8](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/8)) | Merged 19 Dec 2026 |
 | 3 | GTPv2-C Full Mode (TEID Rewrite & Sharded Session Table) | [#3](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/3) | Merged ([#9](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/9)) | Merged 19 Dec 2026 |
 | 4 | GTPv1-U Userspace Relay (Full Mode Data Plane) | [#4](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/4) | Merged ([#10](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/10)) | :2152 pooled relay, Echo/Error Indication, counters + benchmarks |
-| 5 | Carrier Hardening (Echo/Recovery, FS.20 Baseline & Metrics) | [#5](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/5) | In Review | Echo/Recovery restart purge, FS.20 allowlist/rate-limit/IMSI+PLMN checks, Prometheus `/metrics`, `/healthz`, `/readyz` |
-| 6 | Packaging (Docker, systemd, Helm) & E2E Interop CI Harness | [#6](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/6) | Queued | Multi-PGW simulated S8 tests |
+| 5 | Carrier Hardening (Echo/Recovery, FS.20 Baseline & Metrics) | [#5](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/5) | Merged ([#11](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/11)) | Echo/Recovery restart purge, FS.20 allowlist/rate-limit/IMSI+PLMN checks, Prometheus `/metrics`, `/healthz`, `/readyz` |
+| 6 | Packaging (Docker, systemd, Helm) & E2E Interop CI Harness | [#6](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/6) | In Progress | Multi-PGW simulated S8 tests |
 
 ---
 
