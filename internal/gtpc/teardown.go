@@ -40,6 +40,12 @@ func (e *Engine) teardownAll(now time.Time) {
 // the proxy only tracks the exchanges for retransmission and swallows the
 // answers.
 func (e *Engine) teardown(v session.View, now time.Time) {
+	e.teardownExcept(v, netip.Addr{}, now)
+}
+
+// teardownExcept is teardown that skips the side whose address is skip (a
+// peer that restarted has no state to release).
+func (e *Engine) teardownExcept(v session.View, skip netip.Addr, now time.Time) {
 	if !v.Active {
 		return
 	}
@@ -47,10 +53,10 @@ func (e *Engine) teardown(v session.View, now time.Time) {
 	if lbi == 0 {
 		lbi = defaultLBI
 	}
-	if t := v.PeerC[session.PGW]; t != 0 {
+	if t := v.PeerC[session.PGW]; t != 0 && v.Peer[session.PGW].Addr().Unmap() != skip {
 		e.sendInternal(v.Peer[session.PGW], msgDeleteSessionReq, t, []*ie.IE{ie.NewEPSBearerID(lbi)}, now)
 	}
-	if t := v.PeerC[session.SGW]; t != 0 {
+	if t := v.PeerC[session.SGW]; t != 0 && v.Peer[session.SGW].Addr().Unmap() != skip {
 		e.sendInternal(v.Peer[session.SGW], msgDeleteBearerReq, t, []*ie.IE{ie.NewEPSBearerID(lbi)}, now)
 	}
 }

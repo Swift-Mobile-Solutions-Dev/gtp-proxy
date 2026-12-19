@@ -52,8 +52,17 @@ security:
   # Tear down sessions idle for this long (0 = disabled). GTP-U activity only
   # counts once the userspace relay (#4) reports it.
   # session_idle_ttl: 24h
-  default_rate_limit_pps: 1000
-  strict_imsi_validation: true
+  default_rate_limit_pps: 1000 # per-peer token bucket (peers may override rate_limit_pps)
+  strict_imsi_validation: true # IMSI must be 6-15 digits, else Create Session is rejected
+  # Only accept IMSIs from these MCC-MNC prefixes (empty = any PLMN).
+  allowed_plmns: ["00101", "99999"]
+  # Default Echo Request interval for GTP-C and GTP-U path probing; peers can
+  # override with echo_interval. A changed Recovery counter purges the peer's
+  # sessions (Mode 1B / Full).
+  echo_interval: 60s
+
+# Admin HTTP (listeners.admin, default :9090) serves /metrics (Prometheus),
+# /healthz (liveness) and /readyz (readiness). Bind it to an internal address.
 
 # Optional HTTP config-pull. The bearer token is read from the named
 # environment variable and is never stored in this file.

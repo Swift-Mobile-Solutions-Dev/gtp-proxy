@@ -126,3 +126,46 @@ func parseErrorIndication(b []byte, h header) (teid uint32, ok bool) {
 	}
 	return 0, false
 }
+
+// buildEchoRequest writes an Echo Request carrying seq into dst and returns
+// its length (TS 29.281 §7.2.1). dst must hold at least 12 bytes.
+func buildEchoRequest(dst []byte, seq uint16) int {
+	dst[0] = 0x32 // v1, PT, S
+	dst[1] = MsgEchoRequest
+	binary.BigEndian.PutUint16(dst[2:4], 4)
+	binary.BigEndian.PutUint32(dst[4:8], 0)
+	binary.BigEndian.PutUint16(dst[8:10], seq)
+	dst[10], dst[11] = 0, 0
+	return 12
+}
+
+// parseEchoResponse extracts the sequence number and the Recovery IE of an
+// Echo Response. ok is false when the sequence number is absent.
+func parseEchoResponse(b []byte, h header) (seq uint16, rec uint8, hasRec, ok bool) {
+	if b[0]&flagSeq == 0 || h.hlen > len(b) || h.hlen < minHeader+optHdrSize {
+		return 0, 0, false, false
+	}
+	seq = binary.BigEndian.Uint16(b[8:10])
+	ies := b[h.hlen:h.end]
+	for len(ies) > 0 {
+		switch t := ies[0]; {
+		case t == ieRecovery:
+			if len(ies) < 2 {
+				return seq, 0, false, true
+			}
+			return seq, ies[1], true, true
+		case t&0x80 != 0: // TLV
+			if len(ies) < 3 {
+				return seq, 0, false, true
+			}
+			n := 3 + int(binary.BigEndian.Uint16(ies[1:3]))
+			if n > len(ies) {
+				return seq, 0, false, true
+			}
+			ies = ies[n:]
+		default:
+			return seq, 0, false, true
+		}
+	}
+	return seq, 0, false, true
+}

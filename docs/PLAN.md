@@ -56,7 +56,7 @@ Build a clean, standalone, carrier-grade open-source **GTPv2-C (3GPP TS 29.274)*
 | 2 | GTPv2-C Simple Mode (Mode 1B & Mode 1A) | [#2](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/2) | Merged ([#8](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/8)) | Merged 19 Dec 2026 |
 | 3 | GTPv2-C Full Mode (TEID Rewrite & Sharded Session Table) | [#3](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/3) | Merged ([#9](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/9)) | Merged 19 Dec 2026 |
 | 4 | GTPv1-U Userspace Relay (Full Mode Data Plane) | [#4](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/4) | Merged ([#10](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/10)) | Merged 19 Dec 2026 |
-| 5 | Carrier Hardening (Echo/Recovery, FS.20 Baseline & Metrics) | [#5](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/5) | In Progress | Peer health + security controls |
+| 5 | Carrier Hardening (Echo/Recovery, FS.20 Baseline & Metrics) | [#5](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/5) | In Review | Peer health + security controls |
 | 6 | Packaging (Docker, systemd, Helm) & E2E Interop CI Harness | [#6](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/6) | Queued | Multi-PGW simulated S8 tests |
 
 ---

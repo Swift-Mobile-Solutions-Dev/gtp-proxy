@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/security"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 	"github.com/wmnsk/go-gtp/gtpv2/ie"
 	"github.com/wmnsk/go-gtp/gtpv2/message"
@@ -17,12 +18,15 @@ const causeMandatoryIEMissing = 70
 func (e *Engine) handle(buf []byte, src netip.AddrPort, now time.Time) {
 	g, err := message.ParseGeneric(buf)
 	if err != nil || g.Header.Version() != 2 || g.Header.IsPiggybacking() {
-		e.Stats.Dropped.Add(1)
+		e.drop(src.Addr(), dropMalformed)
 		return
 	}
 	cfg := e.cfg()
 	if cfg == nil {
-		e.Stats.Dropped.Add(1)
+		e.drop(src.Addr(), dropNoConfig)
+		return
+	}
+	if !e.admit(cfg, src.Addr(), now) {
 		return
 	}
 	t := g.Header.Type
@@ -30,11 +34,13 @@ func (e *Engine) handle(buf []byte, src netip.AddrPort, now time.Time) {
 	case t == msgEchoRequest:
 		e.echo(g, src)
 	case t == msgEchoResponse:
+		rec, has := recoveryOf(g.IEs)
+		e.paths.Response(src, g.Header.SequenceNumber, rec, has, now)
 	default:
 		isReq, known := relayed[t]
 		switch {
 		case !known:
-			e.Stats.Dropped.Add(1)
+			e.drop(src.Addr(), dropUnsupported)
 		case isReq:
 			e.handleRequest(g, src, cfg, now)
 		default:
@@ -44,7 +50,7 @@ func (e *Engine) handle(buf []byte, src netip.AddrPort, now time.Time) {
 }
 
 func (e *Engine) echo(g *message.Generic, src netip.AddrPort) {
-	b, err := build(msgEchoResponse, false, 0, g.Header.SequenceNumber, []*ie.IE{ie.NewRecovery(0)})
+	b, err := build(msgEchoResponse, false, 0, g.Header.SequenceNumber, []*ie.IE{ie.NewRecovery(e.recovery)})
 	if err == nil {
 		e.send(b, src)
 	}
@@ -86,16 +92,21 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	if sender != nil {
 		peerTEID = sender.TEIDGREKey
 	}
-	if cfg.Config.Security.EnforcePeerAllowlist {
-		if _, ok := cfg.PeerFor(src.Addr()); !ok {
-			e.Stats.Dropped.Add(1)
-			e.log.Warn("create session from peer outside allowlist", "src", src)
-			return
-		}
+	if rec, ok := recoveryOf(g.IEs); ok && cfg.Trusted(src.Addr()) {
+		e.paths.ObserveRecovery(src, rec)
 	}
 	imsi, apn, ok := imsiAPN(g.IEs)
 	if !ok || sender == nil {
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeMandatoryIEMissing)
+		return
+	}
+	sec := &cfg.Config.Security
+	if sec.StrictIMSIValidation && !security.ValidIMSI(imsi) {
+		e.rejectFor(dropInvalidIMSI, src, msgCreateSessionRequest, peerTEID, seq, causeInvalidMsgFormat)
+		return
+	}
+	if !security.PLMNAllowed(imsi, sec.AllowedPLMNs) {
+		e.rejectFor(dropPLMNNotListed, src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 		return
 	}
 	m, ok := cfg.Matcher.Lookup(imsi, apn)
@@ -110,7 +121,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	}
 	pgw = normalize(pgw)
 
-	x := &txn{origin: txnKey{src, seq}, msgType: msgCreateSessionRequest, respTEID: peerTEID, fromSGW: true}
+	x := &txn{origin: txnKey{src, seq}, msgType: msgCreateSessionRequest, respTEID: peerTEID, fromSGW: true, started: now}
 	ies := g.IEs
 	var plan *bearerPlan
 	if m.Mode != config.ModeSimple1a {
@@ -159,7 +170,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		if errors.Is(err, errTxnTableFull) {
 			// Drop rather than answer: replying to a possibly spoofed source
 			// would turn the proxy into a reflector.
-			e.Stats.Dropped.Add(1)
+			e.drop(src.Addr(), dropTxnFull)
 			e.log.Warn("transaction table full, dropping create session", "src", src)
 			return
 		}
@@ -169,7 +180,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	if plan != nil {
 		e.apply(x.sess, plan)
 	}
-	e.Stats.Forwarded.Add(1)
+	e.forwarded(src.Addr())
 	e.send(x.fwd, pgw)
 }
 
@@ -187,7 +198,7 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 	peer, peerTEID, dest, destTEID, local := v.Peer[from], v.PeerC[from], v.Peer[to], v.PeerC[to], v.ProxyC[to]
 	fromSGW := from == session.SGW
 	if peer != src {
-		e.Stats.Dropped.Add(1)
+		e.drop(src.Addr(), dropSpoofed)
 		e.log.Warn("session request from unexpected source", "src", src, "expected", peer)
 		return
 	}
@@ -219,7 +230,7 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 			e.discard(s, plan.pending)
 		}
 		if errors.Is(err, errTxnTableFull) {
-			e.Stats.Dropped.Add(1)
+			e.drop(src.Addr(), dropTxnFull)
 			e.log.Warn("transaction table full, dropping session request", "src", src)
 			return
 		}
@@ -232,7 +243,7 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 	if plan != nil {
 		e.apply(s, plan)
 	}
-	e.Stats.Forwarded.Add(1)
+	e.forwarded(src.Addr())
 	e.send(x.fwd, dest)
 }
 
@@ -240,8 +251,13 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time.Time) {
 	x := e.txns.byOutbound(txnKey{src, g.Header.SequenceNumber})
 	if x == nil || g.Header.Type != x.msgType+1 {
-		e.Stats.Dropped.Add(1)
+		e.drop(src.Addr(), dropUnmatched)
 		return
+	}
+	// The response matched an outstanding request, so its Recovery IE is
+	// attributable to src (not blindly spoofable).
+	if rec, ok := recoveryOf(g.IEs); ok {
+		e.paths.ObserveRecovery(src, rec)
 	}
 	if x.internal {
 		e.txns.expire(x) // proxy-originated teardown: nothing to relay
@@ -256,17 +272,24 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	if s := x.sess; s != nil {
 		teid = x.respTEID
 		if !e.rewriteResponse(g, x, cause, now) {
-			e.Stats.Dropped.Add(1)
+			e.drop(src.Addr(), dropBadResponse)
 			return
 		}
 	}
 	b, err := build(g.Header.Type, g.Header.HasTEID(), teid, x.origin.seq, g.IEs)
 	if err != nil {
-		e.Stats.Dropped.Add(1)
+		e.drop(src.Addr(), dropBadResponse)
 		return
 	}
+	if x.msgType == msgCreateSessionRequest {
+		result := "rejected"
+		if accepted(cause) {
+			result = "accepted"
+		}
+		e.m.ObserveCSR(now.Sub(x.started), result)
+	}
 	e.txns.complete(x, b, now)
-	e.Stats.Forwarded.Add(1)
+	e.forwarded(src.Addr())
 	e.send(b, x.origin.peer)
 }
 

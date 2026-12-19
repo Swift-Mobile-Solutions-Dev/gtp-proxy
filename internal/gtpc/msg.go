@@ -24,6 +24,7 @@ const (
 const (
 	causeRequestAccepted  = 16
 	causeContextNotFound  = 64
+	causeInvalidMsgFormat = 68
 	causeNoResources      = 73
 	causeMissingAPN       = 78
 	causeRequestRejected  = 94

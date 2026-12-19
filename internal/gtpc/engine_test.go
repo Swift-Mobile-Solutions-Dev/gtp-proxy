@@ -25,9 +25,13 @@ type endpoint struct {
 	conn *net.UDPConn
 }
 
-func newEndpoint(t *testing.T) *endpoint {
+func newEndpoint(t *testing.T) *endpoint { return newEndpointOn(t, "127.0.0.1") }
+
+// newEndpointOn binds the endpoint to a specific loopback address so tests can
+// give the SGW and PGW different IPs.
+func newEndpointOn(t *testing.T, host string) *endpoint {
 	t.Helper()
-	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +92,13 @@ func newRig(t *testing.T, mode string, maxSessions int, opts func(*Options)) *ri
 // newRigYAML is newRig with extra top-level YAML (e.g. a listeners block).
 func newRigYAML(t *testing.T, mode string, maxSessions int, extra string, opts func(*Options)) *rig {
 	t.Helper()
-	sgw, pgw := newEndpoint(t), newEndpoint(t)
+	return newRigHosts(t, "127.0.0.1", mode, maxSessions, extra, opts)
+}
+
+// newRigHosts is newRigYAML with the SGW bound to sgwHost.
+func newRigHosts(t *testing.T, sgwHost, mode string, maxSessions int, extra string, opts func(*Options)) *rig {
+	t.Helper()
+	sgw, pgw := newEndpointOn(t, sgwHost), newEndpoint(t)
 	yml := fmt.Sprintf(`
 mode: %s
 backends:

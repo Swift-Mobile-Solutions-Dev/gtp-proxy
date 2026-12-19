@@ -21,10 +21,14 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/path"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/security"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
@@ -55,6 +59,17 @@ type Options struct {
 	// SessionSweepInterval is how often idle/pending sessions are reclaimed;
 	// default DefaultSessionSweep.
 	SessionSweepInterval time.Duration
+	// Metrics receives Prometheus observations (optional).
+	Metrics *metrics.Metrics
+	// Recovery is the restart counter advertised in Echo and other messages;
+	// it must change whenever the proxy restarts (TS 29.274 §8.5).
+	Recovery uint8
+	// EchoTimeout and EchoMaxMissed tune path failure detection (defaults
+	// 5s and 3 consecutive timeouts). PathTick is how often path timers run
+	// (default DefaultPathTick).
+	EchoTimeout   time.Duration
+	EchoMaxMissed int
+	PathTick      time.Duration
 }
 
 // DefaultSessionSweep is the default session reclaim interval.
@@ -68,6 +83,10 @@ type Stats struct {
 	Duplicates  atomic.Uint64
 	Retransmits atomic.Uint64
 	Expired     atomic.Uint64
+	// PeerRestarts counts detected peer restarts; Purged the sessions
+	// removed because of them.
+	PeerRestarts atomic.Uint64
+	Purged       atomic.Uint64
 }
 
 // Engine is the Simple Mode GTPv2-C relay.
@@ -83,6 +102,16 @@ type Engine struct {
 
 	sessSweep time.Duration
 	localSeq  atomic.Uint32 // origin ids of proxy-originated transactions
+
+	m        *metrics.Metrics
+	lim      *security.Limiter
+	paths    *path.Monitor
+	recovery uint8
+	pathTick time.Duration
+
+	tmu    sync.Mutex // guards the cached session peer list
+	tAddrs []netip.AddrPort
+	tAt    time.Time
 }
 
 // New creates an Engine on an already bound UDP socket.
@@ -109,6 +138,12 @@ func New(conn *net.UDPConn, o Options) (*Engine, error) {
 	if e.sessSweep <= 0 {
 		e.sessSweep = DefaultSessionSweep
 	}
+	e.m, e.lim, e.pathTick = o.Metrics, security.NewLimiter(), o.PathTick
+	if e.pathTick <= 0 {
+		e.pathTick = DefaultPathTick
+	}
+	e.initPaths(o)
+	e.m.RegisterSessions(e.sess.Len)
 	return e, nil
 }
 
@@ -130,6 +165,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		_ = e.conn.Close()
 	}()
 	go e.janitor(ctx)
+	go e.runPaths(ctx)
 
 	buf := make([]byte, 65535)
 	for {
@@ -176,6 +212,9 @@ func (e *Engine) sweep(now time.Time) {
 	}
 	for _, x := range expired {
 		e.Stats.Expired.Add(1)
+		if x.msgType == msgCreateSessionRequest && !x.internal {
+			e.m.ObserveCSR(now.Sub(x.started), "timeout")
+		}
 		// A lost Create or Delete must not leave a session behind.
 		if x.sess != nil && (x.creating || x.msgType == msgDeleteSessionReq) {
 			e.sess.Remove(x.sess)

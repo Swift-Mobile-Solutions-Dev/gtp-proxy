@@ -40,6 +40,14 @@ func (c *Config) Validate() error {
 	if c.Security.DefaultRateLimitPPS < 0 {
 		add("security.default_rate_limit_pps must be >= 0")
 	}
+	if c.Security.EchoInterval < 0 {
+		add("security.echo_interval must be >= 0")
+	}
+	for _, p := range c.Security.AllowedPLMNs {
+		if (len(p) != 5 && len(p) != 6) || !allDigits(p) {
+			add("security.allowed_plmns %q must be a 5 or 6 digit MCC-MNC", p)
+		}
+	}
 	c.validateReload(add)
 
 	if len(errs) == 0 {
@@ -184,15 +192,16 @@ func validAPN(a string) bool {
 }
 
 func validIMSIPrefix(p string) bool {
-	if len(p) < minIMSIPrefixLen || len(p) > maxIMSILen {
-		return false
-	}
+	return len(p) >= minIMSIPrefixLen && len(p) <= maxIMSILen && allDigits(p)
+}
+
+func allDigits(p string) bool {
 	for i := 0; i < len(p); i++ {
 		if p[i] < '0' || p[i] > '9' {
 			return false
 		}
 	}
-	return true
+	return p != ""
 }
 
 func (c *Config) validateRoutes(backends map[string]*Backend, add func(string, ...any)) {

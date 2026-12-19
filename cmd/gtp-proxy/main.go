@@ -3,18 +3,24 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/admin"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpc"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpu"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/path"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
@@ -73,11 +79,23 @@ func run(args []string, stdout, stderr *os.File) int {
 		log.Error("gtp-c listen failed", "addr", cur.Listeners.GTPC, "error", err)
 		return 1
 	}
+	met := metrics.New()
+	met.ConfigLoaded(mgr.Current().LoadedAt)
+	mgr.Subscribe(func(_, n *config.CompiledConfig) { met.ConfigLoaded(n.LoadedAt) })
+
+	aln, err := net.Listen("tcp", cur.Listeners.Admin)
+	if err != nil {
+		log.Error("admin listen failed", "addr", cur.Listeners.Admin, "error", err)
+		return 1
+	}
+	var ready atomic.Bool
+
 	// The GTP-U relay is the Full Mode dataplane. Like the bind address, it is
 	// only started at startup.
 	var eng *gtpc.Engine
 	var dp session.DataplaneSync
 	var relay *gtpu.Relay
+	var upaths *path.Monitor
 	if cur.Listeners.GTPU != "" {
 		uaddr, uerr := net.ResolveUDPAddr("udp", cur.Listeners.GTPU)
 		var uconn *net.UDPConn
@@ -93,6 +111,10 @@ func run(args []string, stdout, stderr *os.File) int {
 			OnActivity: func(teid uint32, now time.Time) {
 				eng.SessionTable().TouchU(teid, now)
 			},
+			Admit: gtpuAdmit(mgr.Current),
+			OnEchoResponse: func(from netip.AddrPort, seq uint16, rec uint8, has bool) {
+				upaths.Response(from, uint32(seq), rec, has, time.Now())
+			},
 		})
 		if err != nil {
 			log.Error("gtp-u relay failed", "error", err)
@@ -100,12 +122,36 @@ func run(args []string, stdout, stderr *os.File) int {
 		}
 		dp = relay
 	}
-	eng, err = gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log, Dataplane: dp})
+	// A new restart counter on every process start lets peers detect that the
+	// proxy lost its state (TS 29.274 §8.5).
+	eng, err = gtpc.New(conn, gtpc.Options{
+		Config: mgr.Current, Log: log, Dataplane: dp, Metrics: met,
+		Recovery: uint8(time.Now().Unix()),
+	})
 	if err != nil {
 		log.Error("gtp-c engine failed", "error", err)
 		return 1
 	}
 	if relay != nil {
+		tg := &gtpuTargets{cur: mgr.Current, tbl: eng.SessionTable}
+		upaths = path.New(path.Options{
+			Proto:   "gtpu",
+			SeqMask: 0xFFFF,
+			Log:     log,
+			Targets: tg.list,
+			Send:    func(to netip.AddrPort, seq uint32) { relay.SendEchoRequest(to, uint16(seq)) },
+			OnRTT:   func(_ netip.AddrPort, rtt time.Duration) { met.EchoRTT("gtpu", rtt) },
+			OnState: func(p netip.AddrPort, up bool) {
+				if b, ok := mgr.Current().BackendFor(p.Addr()); ok {
+					met.PeerUp("gtpu", b.Name, up)
+				} else if pr, ok := mgr.Current().PeerFor(p.Addr()); ok {
+					met.PeerUp("gtpu", pr.Name, up)
+				}
+			},
+			OnRestart: eng.RestartGTPU,
+		})
+		met.RegisterGTPU(relay.Snapshot)
+		go upaths.Run(ctx, time.Second)
 		go func() {
 			if err := relay.Run(ctx); err != nil {
 				log.Error("gtp-u relay stopped", "error", err)
@@ -118,8 +164,25 @@ func run(args []string, stdout, stderr *os.File) int {
 		}
 	}()
 
-	log.Info("gtp-proxy started", "version", version, "mode", cur.Mode)
-	mgr.Run(ctx, hup) // blocks until shutdown; listeners are added in later milestones
+	go func() {
+		h := admin.Handler(admin.Options{Registry: met.Registry, Ready: func() error {
+			if !ready.Load() || ctx.Err() != nil {
+				return errors.New("starting or shutting down")
+			}
+			if mgr.Current() == nil {
+				return errors.New("no config loaded")
+			}
+			return nil
+		}})
+		if err := admin.Serve(ctx, aln, h); err != nil {
+			log.Error("admin server stopped", "error", err)
+		}
+	}()
+
+	ready.Store(true)
+	log.Info("gtp-proxy started", "version", version, "mode", cur.Mode, "admin", aln.Addr().String())
+	mgr.Run(ctx, hup) // blocks until shutdown
+	ready.Store(false)
 	log.Info("shutting down")
 	return 0
 }

@@ -25,6 +25,9 @@ const (
 const (
 	DefaultGTPCAddr  = ":2123"
 	DefaultAdminAddr = ":9090"
+
+	// DefaultEchoInterval is the default GTP Echo Request interval.
+	DefaultEchoInterval = 60 * time.Second
 )
 
 // maxConfigBytes bounds the size of any config document we are willing to parse.
@@ -90,6 +93,12 @@ type Security struct {
 	SessionIdleTTL       time.Duration `yaml:"session_idle_ttl,omitempty"`
 	DefaultRateLimitPPS  int           `yaml:"default_rate_limit_pps"`
 	StrictIMSIValidation bool          `yaml:"strict_imsi_validation"`
+	// AllowedPLMNs restricts Create Session Requests to IMSIs starting with
+	// one of these MCC-MNC prefixes (5 or 6 digits). Empty allows all.
+	AllowedPLMNs []string `yaml:"allowed_plmns,omitempty"`
+	// EchoInterval is the default Echo Request interval for peers that do not
+	// set their own (default 60s).
+	EchoInterval time.Duration `yaml:"echo_interval,omitempty"`
 }
 
 // Reload configures optional HTTP config-pull. The bearer token is read from
@@ -150,6 +159,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Listeners.Admin == "" {
 		c.Listeners.Admin = DefaultAdminAddr
+	}
+	if c.Security.EchoInterval == 0 {
+		c.Security.EchoInterval = DefaultEchoInterval
 	}
 	if c.Reload.URL != "" && c.Reload.PollInterval == 0 {
 		c.Reload.PollInterval = time.Minute

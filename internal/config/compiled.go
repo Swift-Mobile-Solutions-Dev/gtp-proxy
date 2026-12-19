@@ -16,7 +16,8 @@ type CompiledConfig struct {
 	Hash     string // SHA256 of the source document, if known
 	LoadedAt time.Time
 
-	peers []compiledPeer
+	peers    []compiledPeer
+	backends map[netip.Addr]*Backend // by control and user-plane IP
 }
 
 type compiledPeer struct {
@@ -32,6 +33,16 @@ func Compile(c *Config) *CompiledConfig {
 		backends[c.Backends[i].Name] = &c.Backends[i]
 	}
 	cc.Matcher = newMatcher(c, backends)
+	cc.backends = make(map[netip.Addr]*Backend, 2*len(c.Backends))
+	for i := range c.Backends {
+		b := &c.Backends[i]
+		if ap, err := netip.ParseAddrPort(b.Control); err == nil {
+			cc.backends[ap.Addr().Unmap()] = b
+		}
+		if a, err := netip.ParseAddr(b.UserPlane); err == nil {
+			cc.backends[a.Unmap()] = b
+		}
+	}
 	for i := range c.Peers {
 		cp := compiledPeer{peer: &c.Peers[i]}
 		for _, s := range c.Peers[i].AllowedSources {
@@ -55,6 +66,22 @@ func (cc *CompiledConfig) PeerFor(addr netip.Addr) (*Peer, bool) {
 		}
 	}
 	return nil, false
+}
+
+// BackendFor returns the configured backend whose control or user-plane
+// address is addr. Backends are trusted sources in addition to peers.
+func (cc *CompiledConfig) BackendFor(addr netip.Addr) (*Backend, bool) {
+	b, ok := cc.backends[addr.Unmap()]
+	return b, ok
+}
+
+// Trusted reports whether addr belongs to a configured peer or backend.
+func (cc *CompiledConfig) Trusted(addr netip.Addr) bool {
+	if _, ok := cc.PeerFor(addr); ok {
+		return true
+	}
+	_, ok := cc.BackendFor(addr)
+	return ok
 }
 
 func hashBytes(b []byte) string {

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
 )
 
 // Defaults.
@@ -41,7 +43,13 @@ type Options struct {
 	// OnErrorIndication is called when a peer reports that teid (one of our
 	// peer-side TEIDs) is unknown. Optional.
 	OnErrorIndication func(teid uint32, from netip.AddrPort)
-	Log               *slog.Logger
+	// Admit filters datagrams by source address before any processing
+	// (GSMA FS.20 peer allowlist). Optional; it runs on the packet path and
+	// must not allocate or block.
+	Admit func(src netip.Addr) bool
+	// OnEchoResponse receives answers to SendEchoRequest. Optional.
+	OnEchoResponse func(from netip.AddrPort, seq uint16, recovery uint8, hasRecovery bool)
+	Log            *slog.Logger
 }
 
 // Stats are monotonically increasing relay counters.
@@ -55,6 +63,7 @@ type Stats struct {
 	DropSrcMismatch atomic.Uint64
 	DropTxError     atomic.Uint64
 	DropRateLimited atomic.Uint64 // Error Indications suppressed
+	DropNotAllowed  atomic.Uint64 // source outside the peer allowlist
 
 	EchoRequests atomic.Uint64
 	ErrIndSent   atomic.Uint64
@@ -64,7 +73,33 @@ type Stats struct {
 // Drops returns the total number of dropped packets.
 func (s *Stats) Drops() uint64 {
 	return s.DropMalformed.Load() + s.DropUnsupported.Load() + s.DropUnknownTEID.Load() +
-		s.DropSrcMismatch.Load() + s.DropTxError.Load()
+		s.DropSrcMismatch.Load() + s.DropTxError.Load() + s.DropNotAllowed.Load()
+}
+
+// Snapshot returns the counters in the shape the metrics exporter expects.
+// It allocates and is meant for scrapes, not the packet path.
+func (r *Relay) Snapshot() metrics.GTPUSnapshot {
+	s := &r.Stats
+	return metrics.GTPUSnapshot{
+		RxPackets: s.RxPackets.Load(), RxBytes: s.RxBytes.Load(),
+		TxPackets: s.TxPackets.Load(), TxBytes: s.TxBytes.Load(),
+		Drops: map[string]uint64{
+			"malformed":       s.DropMalformed.Load(),
+			"unsupported":     s.DropUnsupported.Load(),
+			"unknown_teid":    s.DropUnknownTEID.Load(),
+			"spoofed_source":  s.DropSrcMismatch.Load(),
+			"tx_error":        s.DropTxError.Load(),
+			"not_allowed":     s.DropNotAllowed.Load(),
+			"error_ind_limit": s.DropRateLimited.Load(),
+		},
+	}
+}
+
+// SendEchoRequest probes a GTP-U peer (TS 29.281 §7.2.1).
+func (r *Relay) SendEchoRequest(to netip.AddrPort, seq uint16) {
+	var out [12]byte
+	n := buildEchoRequest(out[:], seq)
+	r.send(out[:n], to)
 }
 
 // Relay is the GTPv1-U userspace relay. It implements session.DataplaneSync.
@@ -164,6 +199,10 @@ func (r *Relay) worker() error {
 func (r *Relay) Handle(b []byte, src netip.AddrPort) {
 	r.Stats.RxPackets.Add(1)
 	r.Stats.RxBytes.Add(uint64(len(b)))
+	if r.opt.Admit != nil && !r.opt.Admit(src.Addr().Unmap()) {
+		r.Stats.DropNotAllowed.Add(1)
+		return
+	}
 	h, ok := parseHeader(b)
 	if !ok {
 		r.Stats.DropMalformed.Add(1)
@@ -187,7 +226,16 @@ func (r *Relay) Handle(b []byte, src netip.AddrPort) {
 		if r.opt.OnErrorIndication != nil {
 			r.opt.OnErrorIndication(teid, src)
 		}
-	default: // includes Echo Response and Supported Extension Headers Notification
+	case MsgEchoResponse:
+		seq, rec, hasRec, ok := parseEchoResponse(b, h)
+		if !ok {
+			r.Stats.DropMalformed.Add(1)
+			return
+		}
+		if r.opt.OnEchoResponse != nil {
+			r.opt.OnEchoResponse(netip.AddrPortFrom(src.Addr().Unmap(), src.Port()), seq, rec, hasRec)
+		}
+	default: // includes Supported Extension Headers Notification
 		r.Stats.DropUnsupported.Add(1)
 	}
 }
