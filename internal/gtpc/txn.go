@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
 // errTxnTableFull is returned by add when the in-flight limit is reached.
@@ -27,9 +29,17 @@ type txn struct {
 
 	// respTEID is the header TEID for the response relayed to the origin.
 	respTEID uint32
-	sess     *session // Mode 1B session, nil in Mode 1A
-	creating bool     // pending Create Session in Mode 1B
-	fromSGW  bool     // request originated on the SGW side (Mode 1B)
+	sess     *session.Session // Mode 1B / Full session, nil in Mode 1A
+	creating bool             // pending Create Session in Mode 1B / Full
+	fromSGW  bool             // request originated on the SGW side
+
+	// Full Mode state carried from request to response.
+	pending []*session.Bearer // Create Bearer Request: bearers awaiting their EBI
+	delLBI  uint8             // Delete Bearer Request: linked EBI (whole PDN connection)
+	delEBIs []uint8           // Delete Bearer Request: bearers being deleted
+	// internal marks proxy-originated requests (teardown): the response is
+	// swallowed instead of relayed.
+	internal bool
 
 	fwd      []byte // marshalled request as sent to the destination
 	sentAt   time.Time

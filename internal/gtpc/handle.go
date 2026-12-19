@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 	"github.com/wmnsk/go-gtp/gtpv2/ie"
 	"github.com/wmnsk/go-gtp/gtpv2/message"
 )
@@ -103,7 +104,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		return
 	}
 	pgw, err := netip.ParseAddrPort(m.Backend.Control)
-	if err != nil || (m.Mode != config.ModeSimple1a && m.Mode != config.ModeSimple1b) {
+	if err != nil || (m.Mode != config.ModeSimple1a && m.Mode != config.ModeSimple1b && m.Mode != config.ModeFull) {
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 		return
 	}
@@ -111,20 +112,41 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 
 	x := &txn{origin: txnKey{src, seq}, msgType: msgCreateSessionRequest, respTEID: peerTEID, fromSGW: true}
 	ies := g.IEs
-	if m.Mode == config.ModeSimple1b {
+	var plan *bearerPlan
+	if m.Mode != config.ModeSimple1a {
+		full := m.Mode == config.ModeFull
 		adv, ok := e.advertise(cfg)
 		if !ok {
-			e.log.Error("simple-1b requires listeners.gtp-c-advertise or a specific gtp-c bind address")
+			e.log.Error("simple-1b and full mode require listeners.gtp-c-advertise or a specific gtp-c bind address")
 			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 			return
 		}
-		s, ok := e.sess.reserve(src, pgw, peerTEID, sessionLimit(cfg))
-		if !ok {
+		uadv, ok := e.advertiseU(cfg)
+		if full && !ok {
+			e.log.Error("full mode requires an S8-U advertise address")
+			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
+			return
+		}
+		s, err := e.sess.Reserve(session.NewParams{
+			IMSI: imsi, APN: apn, Full: full, SGW: src, PGW: pgw,
+			SGWCTEID: peerTEID, Limit: sessionLimit(cfg), Now: now,
+		})
+		if err != nil {
 			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeNoResources)
 			return
 		}
 		x.sess, x.creating = s, true
-		rewriteFTEIDs(ies, adv, s.pgwFacing)
+		rewriteFTEIDs(ies, adv, e.sess.View(s).ProxyC[session.PGW])
+		if full {
+			p, err := e.planBearers(s, session.SGW, ies, uadv, bmCreate, nil)
+			if err != nil {
+				e.sess.Remove(s)
+				e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
+				return
+			}
+			plan = p
+			e.sess.SetLBI(s, p.lbi)
+		}
 	}
 	teid := g.Header.TEID
 	err = e.txns.add(x, pgw, now, func(seq uint32) ([]byte, error) {
@@ -132,7 +154,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	})
 	if err != nil {
 		if x.sess != nil {
-			e.sess.remove(x.sess)
+			e.sess.Remove(x.sess)
 		}
 		if errors.Is(err, errTxnTableFull) {
 			// Drop rather than answer: replying to a possibly spoofed source
@@ -144,24 +166,26 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 		return
 	}
+	if plan != nil {
+		e.apply(x.sess, plan)
+	}
 	e.Stats.Forwarded.Add(1)
 	e.send(x.fwd, pgw)
 }
 
-// handleSessionRequest relays an in-session request (Mode 1B only; in Mode 1A
-// these never reach the proxy).
+// handleSessionRequest relays an in-session request (Mode 1B and Full; in
+// Mode 1A these never reach the proxy).
 func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cfg *config.CompiledConfig, now time.Time) {
 	seq, t := g.Header.SequenceNumber, g.Header.Type
-	s, fromSGW := e.sess.lookup(g.Header.TEID)
-	if s == nil || !g.Header.HasTEID() {
+	s, from, found := e.sess.LookupC(g.Header.TEID)
+	if !found || !g.Header.HasTEID() {
 		e.reject(src, t, 0, seq, causeContextNotFound)
 		return
 	}
-	v := e.sess.view(s)
-	peer, peerTEID, dest, destTEID, local := v.sgw, v.sgwTEID, v.pgw, v.pgwTEID, v.pgwFacing
-	if !fromSGW {
-		peer, peerTEID, dest, destTEID, local = v.pgw, v.pgwTEID, v.sgw, v.sgwTEID, v.sgwFacing
-	}
+	v := e.sess.View(s)
+	to := from.Peer()
+	peer, peerTEID, dest, destTEID, local := v.Peer[from], v.PeerC[from], v.Peer[to], v.PeerC[to], v.ProxyC[to]
+	fromSGW := from == session.SGW
 	if peer != src {
 		e.Stats.Dropped.Add(1)
 		e.log.Warn("session request from unexpected source", "src", src, "expected", peer)
@@ -179,9 +203,21 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 	}
 	x := &txn{origin: txnKey{src, seq}, msgType: t, respTEID: peerTEID, sess: s, fromSGW: fromSGW}
 	ies := g.IEs
+	e.sess.Touch(s, now)
+	var plan *bearerPlan
+	if s.Full {
+		var ok bool
+		if plan, ok = e.planFullRequest(g, x, from, cfg); !ok {
+			e.reject(src, t, peerTEID, seq, causeRequestRejected)
+			return
+		}
+	}
 	if err := e.txns.add(x, dest, now, func(seq uint32) ([]byte, error) {
 		return build(t, true, destTEID, seq, ies)
 	}); err != nil {
+		if plan != nil {
+			e.discard(s, plan.pending)
+		}
 		if errors.Is(err, errTxnTableFull) {
 			e.Stats.Dropped.Add(1)
 			e.log.Warn("transaction table full, dropping session request", "src", src)
@@ -191,7 +227,10 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 		return
 	}
 	if changed {
-		e.sess.setPeerTEID(s, fromSGW, newTEID)
+		e.sess.SetPeerC(s, from, newTEID)
+	}
+	if plan != nil {
+		e.apply(s, plan)
 	}
 	e.Stats.Forwarded.Add(1)
 	e.send(x.fwd, dest)
@@ -204,6 +243,10 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 		e.Stats.Dropped.Add(1)
 		return
 	}
+	if x.internal {
+		e.txns.expire(x) // proxy-originated teardown: nothing to relay
+		return
+	}
 	if e.txns.cached(x) != nil {
 		e.Stats.Duplicates.Add(1)
 		return
@@ -212,7 +255,7 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	teid := g.Header.TEID
 	if s := x.sess; s != nil {
 		teid = x.respTEID
-		if !e.rewriteResponse(g, x, cause) {
+		if !e.rewriteResponse(g, x, cause, now) {
 			e.Stats.Dropped.Add(1)
 			return
 		}
@@ -227,41 +270,46 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	e.send(b, x.origin.peer)
 }
 
-// rewriteResponse applies Mode 1B session logic to a response in place. It
-// returns false when the response must not be relayed (session already gone).
-func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8) bool {
+// rewriteResponse applies session logic (Mode 1B and Full) to a response in
+// place. It returns false when the response must not be relayed (session
+// already gone).
+func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8, now time.Time) bool {
 	s := x.sess
+	e.sess.Touch(s, now)
+	cfg := e.cfg()
 	if x.creating {
 		sender := senderFTEID(g.IEs)
 		if !accepted(cause) || sender == nil {
-			e.sess.remove(s)
+			e.sess.Remove(s)
 			return true
 		}
-		sgwFacing, ok := e.sess.activate(s, sender.TEIDGREKey)
-		if !ok {
+		sgwFacing, err := e.sess.Activate(s, sender.TEIDGREKey)
+		if err != nil {
 			return false
 		}
-		if adv, ok := e.advertise(e.cfg()); ok {
+		if adv, ok := e.advertise(cfg); ok {
 			rewriteFTEIDs(g.IEs, adv, sgwFacing)
 		}
-		return true
+		return !s.Full || e.fullResponse(g, x, cause, session.PGW, bmCreated)
 	}
 	// Responder is the PGW for SGW-originated requests, and vice versa; the
 	// F-TEID it announces must point at the proxy-owned TEID facing the
 	// original requester.
-	v := e.sess.view(s)
-	local := v.pgwFacing
+	responder := session.SGW
 	if x.fromSGW {
-		local = v.sgwFacing
+		responder = session.PGW
 	}
-	if adv, ok := e.advertise(e.cfg()); ok {
+	local := e.sess.View(s).ProxyC[responder.Peer()]
+	if adv, ok := e.advertise(cfg); ok {
 		if f, n := rewriteFTEIDs(g.IEs, adv, local); n > 0 && f != nil {
-			// The responder is on the opposite side of the requester.
-			e.sess.setPeerTEID(s, !x.fromSGW, f.TEIDGREKey)
+			e.sess.SetPeerC(s, responder, f.TEIDGREKey)
 		}
 	}
+	if s.Full && !e.fullResponse(g, x, cause, responder, bmExisting) {
+		return false
+	}
 	if g.Header.Type == msgDeleteSessionResp && (accepted(cause) || cause == causeContextNotFound) {
-		e.sess.remove(s)
+		e.sess.Remove(s)
 	}
 	return true
 }

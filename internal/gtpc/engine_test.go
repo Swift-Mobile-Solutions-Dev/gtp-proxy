@@ -82,18 +82,26 @@ type rig struct {
 
 func newRig(t *testing.T, mode string, maxSessions int, opts func(*Options)) *rig {
 	t.Helper()
+	return newRigYAML(t, mode, maxSessions, "", opts)
+}
+
+// newRigYAML is newRig with extra top-level YAML (e.g. a listeners block).
+func newRigYAML(t *testing.T, mode string, maxSessions int, extra string, opts func(*Options)) *rig {
+	t.Helper()
 	sgw, pgw := newEndpoint(t), newEndpoint(t)
 	yml := fmt.Sprintf(`
 mode: %s
 backends:
   - name: pgw-a
     control: "%s"
+    user_plane: 198.51.100.2
 routes:
   - imsi_prefix: "00101"
     backend: pgw-a
 security:
   max_sessions: %d
-`, mode, pgw.addr(), maxSessions)
+%s
+`, mode, pgw.addr(), maxSessions, extra)
 	c, err := config.Parse([]byte(yml))
 	if err != nil {
 		t.Fatal(err)
