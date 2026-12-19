@@ -10,9 +10,12 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpc"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpu"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
 // version is overridden at build time via -ldflags "-X main.version=...".
@@ -70,10 +73,44 @@ func run(args []string, stdout, stderr *os.File) int {
 		log.Error("gtp-c listen failed", "addr", cur.Listeners.GTPC, "error", err)
 		return 1
 	}
-	eng, err := gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log})
+	// The GTP-U relay is the Full Mode dataplane. Like the bind address, it is
+	// only started at startup.
+	var eng *gtpc.Engine
+	var dp session.DataplaneSync
+	var relay *gtpu.Relay
+	if cur.Listeners.GTPU != "" {
+		uaddr, uerr := net.ResolveUDPAddr("udp", cur.Listeners.GTPU)
+		var uconn *net.UDPConn
+		if uerr == nil {
+			uconn, uerr = net.ListenUDP("udp", uaddr)
+		}
+		if uerr != nil {
+			log.Error("gtp-u listen failed", "addr", cur.Listeners.GTPU, "error", uerr)
+			return 1
+		}
+		relay, err = gtpu.New(uconn, gtpu.Options{
+			Log: log,
+			OnActivity: func(teid uint32, now time.Time) {
+				eng.SessionTable().TouchU(teid, now)
+			},
+		})
+		if err != nil {
+			log.Error("gtp-u relay failed", "error", err)
+			return 1
+		}
+		dp = relay
+	}
+	eng, err = gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log, Dataplane: dp})
 	if err != nil {
 		log.Error("gtp-c engine failed", "error", err)
 		return 1
+	}
+	if relay != nil {
+		go func() {
+			if err := relay.Run(ctx); err != nil {
+				log.Error("gtp-u relay stopped", "error", err)
+			}
+		}()
 	}
 	go func() {
 		if err := eng.Run(ctx); err != nil {
