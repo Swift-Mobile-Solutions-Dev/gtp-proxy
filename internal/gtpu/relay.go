@@ -11,6 +11,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/recovery"
 )
 
 // Defaults.
@@ -42,6 +45,19 @@ type Options struct {
 	// peer-side TEIDs) is unknown. Optional.
 	OnErrorIndication func(teid uint32, from netip.AddrPort)
 	Log               *slog.Logger
+
+	// Recovery is the restart counter advertised in Echo messages (default 0).
+	Recovery uint8
+	// EchoInterval is the default Echo period towards GTP-U peers (default
+	// recovery.DefaultInterval); EchoIntervalFor overrides it per peer
+	// (return <= 0 to use the default).
+	EchoInterval    time.Duration
+	EchoIntervalFor func(netip.Addr) time.Duration
+	// OnPeerRestart is called when an Echo shows that the peer at addr
+	// restarted (its Recovery value changed). Optional.
+	OnPeerRestart func(addr netip.Addr)
+	// Metrics receives Echo counters (optional).
+	Metrics *metrics.Metrics
 }
 
 // Stats are monotonically increasing relay counters.
@@ -56,9 +72,11 @@ type Stats struct {
 	DropTxError     atomic.Uint64
 	DropRateLimited atomic.Uint64 // Error Indications suppressed
 
-	EchoRequests atomic.Uint64
-	ErrIndSent   atomic.Uint64
-	ErrIndRecv   atomic.Uint64
+	EchoRequests  atomic.Uint64 // received
+	EchoSent      atomic.Uint64 // Echo Requests we sent
+	EchoResponses atomic.Uint64 // received
+	ErrIndSent    atomic.Uint64
+	ErrIndRecv    atomic.Uint64
 }
 
 // Drops returns the total number of dropped packets.
@@ -79,6 +97,8 @@ type Relay struct {
 	log     *slog.Logger
 	Stats   Stats
 
+	rec       *recovery.Tracker
+	echoIv    time.Duration
 	seq       atomic.Uint32
 	errWindow atomic.Int64 // unix second of the current Error Indication window
 	errCount  atomic.Int64 // Error Indications sent in that window
@@ -90,7 +110,11 @@ func New(conn *net.UDPConn, o Options) (*Relay, error) {
 	if conn == nil {
 		return nil, errors.New("gtpu: conn is required")
 	}
-	r := &Relay{conn: conn, rules: newRuleTable(), workers: o.Workers, port: o.PeerPort, opt: o, log: o.Log}
+	r := &Relay{conn: conn, rules: newRuleTable(), workers: o.Workers, port: o.PeerPort, opt: o, log: o.Log,
+		rec: recovery.New(0), echoIv: o.EchoInterval}
+	if r.echoIv <= 0 {
+		r.echoIv = recovery.DefaultInterval
+	}
 	if r.workers <= 0 {
 		r.workers = runtime.GOMAXPROCS(0)
 	}
@@ -126,6 +150,7 @@ func New(conn *net.UDPConn, o Options) (*Relay, error) {
 // fails. It closes the socket on return.
 func (r *Relay) Run(ctx context.Context) error {
 	go func() { <-ctx.Done(); r.conn.Close() }()
+	go r.echoLoop(ctx)
 	errc := make(chan error, r.workers)
 	for i := 0; i < r.workers; i++ {
 		go func() { errc <- r.worker() }()
@@ -175,8 +200,12 @@ func (r *Relay) Handle(b []byte, src netip.AddrPort) {
 	case MsgEchoRequest:
 		r.Stats.EchoRequests.Add(1)
 		var out [14]byte
-		n := buildEchoResponse(out[:], b)
+		n := buildEchoResponse(out[:], b, r.opt.Recovery)
 		r.send(out[:n], src)
+		r.observe(b, h, src)
+	case MsgEchoResponse:
+		r.Stats.EchoResponses.Add(1)
+		r.observe(b, h, src)
 	case MsgErrorIndication:
 		r.Stats.ErrIndRecv.Add(1)
 		teid, ok := parseErrorIndication(b, h)
@@ -187,7 +216,7 @@ func (r *Relay) Handle(b []byte, src netip.AddrPort) {
 		if r.opt.OnErrorIndication != nil {
 			r.opt.OnErrorIndication(teid, src)
 		}
-	default: // includes Echo Response and Supported Extension Headers Notification
+	default: // includes Supported Extension Headers Notification
 		r.Stats.DropUnsupported.Add(1)
 	}
 }

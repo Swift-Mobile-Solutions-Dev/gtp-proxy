@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/guard"
 )
 
 const (
@@ -39,6 +41,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Security.DefaultRateLimitPPS < 0 {
 		add("security.default_rate_limit_pps must be >= 0")
+	}
+	for i, p := range c.Security.AllowedPLMNs {
+		if !guard.ValidPLMN(p) {
+			add("security.allowed_plmns[%d]: %q must be 5 or 6 digits (MCC+MNC)", i, p)
+		}
 	}
 	c.validateReload(add)
 

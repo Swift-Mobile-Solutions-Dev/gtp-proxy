@@ -64,7 +64,7 @@ func parseHeader(b []byte) (h header, ok bool) {
 
 // buildEchoResponse writes an Echo Response (with Recovery IE) answering req
 // into dst and returns its length. dst must hold at least 14 bytes.
-func buildEchoResponse(dst, req []byte) int {
+func buildEchoResponse(dst, req []byte, rc uint8) int {
 	dst[0] = 0x32 // v1, PT, S
 	dst[1] = MsgEchoResponse
 	binary.BigEndian.PutUint16(dst[2:4], 6)
@@ -74,8 +74,47 @@ func buildEchoResponse(dst, req []byte) int {
 		copy(dst[8:10], req[8:10])
 	}
 	dst[10], dst[11] = 0, 0
-	dst[12], dst[13] = ieRecovery, 0
+	dst[12], dst[13] = ieRecovery, rc
 	return 14
+}
+
+// buildEchoRequest writes an Echo Request (with Recovery IE) into dst and
+// returns its length. dst must hold at least 14 bytes.
+func buildEchoRequest(dst []byte, seq uint16, rc uint8) int {
+	dst[0] = 0x32
+	dst[1] = MsgEchoRequest
+	binary.BigEndian.PutUint16(dst[2:4], 6)
+	binary.BigEndian.PutUint32(dst[4:8], 0)
+	binary.BigEndian.PutUint16(dst[8:10], seq)
+	dst[10], dst[11] = 0, 0
+	dst[12], dst[13] = ieRecovery, rc
+	return 14
+}
+
+// parseRecovery extracts the Recovery restart counter of an Echo message.
+func parseRecovery(b []byte, h header) (rc uint8, ok bool) {
+	ies := b[h.hlen:h.end]
+	for len(ies) > 0 {
+		switch t := ies[0]; {
+		case t == ieRecovery:
+			if len(ies) < 2 {
+				return 0, false
+			}
+			return ies[1], true
+		case t&0x80 != 0: // TLV
+			if len(ies) < 3 {
+				return 0, false
+			}
+			n := 3 + int(binary.BigEndian.Uint16(ies[1:3]))
+			if n > len(ies) {
+				return 0, false
+			}
+			ies = ies[n:]
+		default:
+			return 0, false // unknown TV element: length not derivable
+		}
+	}
+	return 0, false
 }
 
 // buildErrorIndication writes an Error Indication for teid, naming local as

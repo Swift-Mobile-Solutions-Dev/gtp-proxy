@@ -6,7 +6,7 @@ mode: full # simple-1a | simple-1b | full
 listeners:
   gtp-c: ":2123"
   gtp-u: ":2152" # required in full mode
-  admin: ":9090"
+  admin: "127.0.0.1:9090" # unauthenticated: keep on loopback or a management address
   # simple-1b: address written into rewritten C-plane F-TEIDs. Optional when
   # gtp-c binds a specific IP (required with a wildcard bind).
   # gtp-c-advertise: 192.0.2.100
@@ -52,8 +52,23 @@ security:
   # Tear down sessions idle for this long (0 = disabled). GTP-U activity only
   # counts once the userspace relay (#4) reports it.
   # session_idle_ttl: 24h
+  # Per-peer token bucket (burst = 1 second). A peer's rate_limit_pps overrides
+  # this default; Create Session Requests from unlisted sources share one bucket.
   default_rate_limit_pps: 1000
+  # Reject Create Session Requests whose IMSI is not 6-15 digits.
   strict_imsi_validation: true
+  # Only accept subscribers of these MCC+MNC values (5 or 6 digits).
+  # Empty = any PLMN.
+  allowed_plmns:
+    - "00101"
+    - "99999"
+
+# Echo / Recovery: the proxy sends GTPv2-C and GTPv1-U Echo Requests to every
+# peer it has sessions with, every peers[].echo_interval (default 60s). A
+# changed Recovery restart counter purges that peer's sessions.
+#
+# Admin endpoints on listeners.admin: /metrics (Prometheus), /healthz, /readyz.
+# Bind the admin listener to a management address; it is unauthenticated.
 
 # Optional HTTP config-pull. The bearer token is read from the named
 # environment variable and is never stored in this file.

@@ -2,8 +2,10 @@ package gtpu
 
 import (
 	"errors"
+	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
@@ -66,7 +68,22 @@ func (r *Relay) Upsert(f session.Forward) error {
 	s.mu.Lock()
 	s.m[f.LocalTEID] = &entry{Forward: f}
 	s.mu.Unlock()
+	r.rec.Track(netip.AddrPortFrom(f.Dst.Addr, r.port), time.Now())
 	return nil
+}
+
+// dstAddrs returns the set of egress addresses of all installed rules.
+func (t *ruleTable) dstAddrs() map[netip.Addr]struct{} {
+	m := make(map[netip.Addr]struct{})
+	for i := range t.shards {
+		s := &t.shards[i]
+		s.mu.RLock()
+		for _, e := range s.m {
+			m[e.Dst.Addr.Unmap()] = struct{}{}
+		}
+		s.mu.RUnlock()
+	}
+	return m
 }
 
 // Delete implements session.DataplaneSync.

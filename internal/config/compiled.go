@@ -17,6 +17,23 @@ type CompiledConfig struct {
 	LoadedAt time.Time
 
 	peers []compiledPeer
+	plmns map[string]struct{}
+}
+
+// PLMNAllowed reports whether imsi belongs to security.allowed_plmns. An empty
+// allowlist admits every IMSI. Both 5 and 6 digit PLMN entries are matched.
+func (cc *CompiledConfig) PLMNAllowed(imsi string) bool {
+	if len(cc.plmns) == 0 {
+		return true
+	}
+	for _, n := range [2]int{5, 6} {
+		if len(imsi) >= n {
+			if _, ok := cc.plmns[imsi[:n]]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type compiledPeer struct {
@@ -32,6 +49,12 @@ func Compile(c *Config) *CompiledConfig {
 		backends[c.Backends[i].Name] = &c.Backends[i]
 	}
 	cc.Matcher = newMatcher(c, backends)
+	if len(c.Security.AllowedPLMNs) > 0 {
+		cc.plmns = make(map[string]struct{}, len(c.Security.AllowedPLMNs))
+		for _, p := range c.Security.AllowedPLMNs {
+			cc.plmns[p] = struct{}{}
+		}
+	}
 	for i := range c.Peers {
 		cp := compiledPeer{peer: &c.Peers[i]}
 		for _, s := range c.Peers[i].AllowedSources {

@@ -40,6 +40,13 @@ func (e *Engine) teardownAll(now time.Time) {
 // the proxy only tracks the exchanges for retransmission and swallows the
 // answers.
 func (e *Engine) teardown(v session.View, now time.Time) {
+	e.release(v, session.PGW, now)
+	e.release(v, session.SGW, now)
+}
+
+// release tells one side of an already removed session to drop it: a Delete
+// Session Request to the PGW, a Delete Bearer Request to the SGW.
+func (e *Engine) release(v session.View, side session.Side, now time.Time) {
 	if !v.Active {
 		return
 	}
@@ -47,12 +54,15 @@ func (e *Engine) teardown(v session.View, now time.Time) {
 	if lbi == 0 {
 		lbi = defaultLBI
 	}
-	if t := v.PeerC[session.PGW]; t != 0 {
-		e.sendInternal(v.Peer[session.PGW], msgDeleteSessionReq, t, []*ie.IE{ie.NewEPSBearerID(lbi)}, now)
+	t := v.PeerC[side]
+	if t == 0 {
+		return
 	}
-	if t := v.PeerC[session.SGW]; t != 0 {
-		e.sendInternal(v.Peer[session.SGW], msgDeleteBearerReq, t, []*ie.IE{ie.NewEPSBearerID(lbi)}, now)
+	mt := uint8(msgDeleteBearerReq)
+	if side == session.PGW {
+		mt = msgDeleteSessionReq
 	}
+	e.sendInternal(v.Peer[side], mt, t, []*ie.IE{ie.NewEPSBearerID(lbi)}, now)
 }
 
 // sendInternal sends a proxy-originated request tracked for retransmission.
