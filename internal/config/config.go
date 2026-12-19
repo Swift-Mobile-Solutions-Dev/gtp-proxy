@@ -46,6 +46,10 @@ type Listeners struct {
 	GTPC  string `yaml:"gtp-c"` // GTPv2-C, default :2123
 	GTPU  string `yaml:"gtp-u"` // GTPv1-U, e.g. :2152; required in full mode
 	Admin string `yaml:"admin"` // admin/metrics HTTP, default :9090
+
+	// GTPCAdvertise is the IP address written into rewritten C-plane F-TEIDs
+	// (simple-1b). Optional when gtp-c binds a specific address.
+	GTPCAdvertise string `yaml:"gtp-c-advertise,omitempty"`
 }
 
 // Peer is a named roaming peer.
