@@ -1,0 +1,24 @@
+# Demo topology: gtp-proxy on a documentation-range network in front of two PGW
+# backends (see deploy/docker/config.yaml). Bring your own SGW/PGW simulators
+# on 203.0.113.0/24 or attach real peers to the "s8" network.
+services:
+  gtp-proxy:
+    build: .
+    command: ["-config", "/etc/gtp-proxy/config.yaml"]
+    volumes:
+      - ./deploy/docker/config.yaml:/etc/gtp-proxy/config.yaml:ro
+    ports:
+      - "2123:2123/udp"
+      - "2152:2152/udp"
+      - "127.0.0.1:9090:9090"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      s8:
+        ipv4_address: 203.0.113.10
+networks:
+  s8:
+    ipam:
+      config:
+        - subnet: 203.0.113.0/24

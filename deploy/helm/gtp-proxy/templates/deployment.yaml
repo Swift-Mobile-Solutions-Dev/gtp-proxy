@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gtp-proxy.name" . }}
+  labels:
+    {{- include "gtp-proxy.selector" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "gtp-proxy.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gtp-proxy.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ toYaml .Values.config | sha256sum }}
+        {{- if .Values.metrics.scrape }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.ports.admin | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: gtp-proxy
+          image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-config", "/etc/gtp-proxy/config.yaml"]
+          ports:
+            - name: gtpc
+              containerPort: {{ .Values.ports.gtpc }}
+              protocol: UDP
+            - name: gtpu
+              containerPort: {{ .Values.ports.gtpu }}
+              protocol: UDP
+            - name: admin
+              containerPort: {{ .Values.ports.admin }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/gtp-proxy
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "gtp-proxy.name" . }}
