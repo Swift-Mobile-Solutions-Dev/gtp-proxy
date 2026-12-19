@@ -1,6 +1,6 @@
 # Sponsored-Roaming Breakout Suite — Architecture & Roadmap
 
-This document tracks the architecture, scope, and implementation status of **gtp-proxy** and the broader **Open-Source Sponsored-Roaming Breakout Suite**.
+This document tracks the architecture, repository layout, scope, and implementation status of **gtp-proxy** and the broader **Open-Source Sponsored-Roaming Breakout Suite**.
 
 ## Vision: Modular Sponsored-Roaming Breakout Kit
 
@@ -8,12 +8,23 @@ MNOs and MVNOs sponsoring outbound or inbound roaming rarely need only a GTP pro
 
 This suite is designed as **modular, standalone Go components** so an operator can deploy a single daemon (for example, just `gtp-proxy`) or the full breakout kit while sharing one unified configuration schema, web GUI, pluggable config backend, and monitoring layer:
 
-| Phase | Target | Component / Scope | Status |
-|-------|--------|-------------------|--------|
-| **Phase 1** | **v0.1** | **GTP Proxy (`S8`)** — Simple (1A/1B) + Full modes, YAML/HTTP hot-reload, Echo/Recovery, FS.20 baseline, Prometheus, packaging & E2E interop | **In Progress** (1/6 merged, #2 open) |
-| **Phase 2** | **v0.2** | **Config GUI, Pluggable SQL DB Backends & Monitoring Pack** (+ optional eBPF/XDP GTP-U offload) | Planned |
-| **Phase 3** | **v0.3** | **DRA (`S6a`/`S6d` Diameter Routing Agent)** — IMSI-range routing preserving sponsor `Origin-Realm`/`Origin-Host` | Planned |
-| **Phase 4** | **v0.4** | **STP / SS7 SIGTRAN MAP Router** — `M3UA`/`SCCP`/`TCAP`/`MAP` IMSI & Global Title routing for 2G/3G roaming and MAP SMS | Planned |
+| Phase | Target | Component / Scope | Repository | Status |
+|-------|--------|-------------------|------------|--------|
+| **Phase 1** | **v0.1** | **GTP Proxy (`S8`)** — Simple (1A/1B) + Full modes, YAML/HTTP hot-reload, Echo/Recovery, FS.20 baseline, Prometheus, packaging & E2E interop | `gtp-proxy` | **In Progress** (1/6 merged, #2 open) |
+| **Phase 2** | **v0.2** | **Shared Control-Plane Module** — Config Web GUI, pluggable SQL DB / YAML / HTTP config backends & Monitoring Pack (+ optional eBPF/XDP GTP-U offload in `gtp-proxy`) | `roaming-core` | Planned |
+| **Phase 3** | **v0.3** | **DRA (`S6a`/`S6d` Diameter Routing Agent)** — IMSI-range routing preserving sponsor `Origin-Realm`/`Origin-Host` | `diameter-dra` | Planned |
+| **Phase 4** | **v0.4** | **STP / SS7 SIGTRAN MAP Router** — `M3UA`/`SCCP`/`TCAP`/`MAP` IMSI & Global Title routing for 2G/3G roaming and MAP SMS | `ss7-stp` | Planned |
+
+### Repository Structure
+
+The suite is structured as **separate companion repositories** under `Swift-Mobile-Solutions-Dev`, sharing a common Go control-plane module rather than living in a single monorepo:
+
+- **`gtp-proxy`** *(this repository)* — Standalone S8 GTPv2-C / GTPv1-U roaming proxy.
+- **`roaming-core`** — Shared Go library module imported by each companion daemon, providing the pluggable configuration backends (YAML, SQL DB, HTTP pull), embeddable Web Config GUI, RBAC/audit logging, dry-run route simulator, Prometheus/Grafana monitoring pack, and shared peer/allowlist primitives.
+- **`diameter-dra`** — Standalone S6a/S6d Diameter Routing Agent importing `roaming-core`.
+- **`ss7-stp`** — Standalone SS7 SIGTRAN (`M3UA`/`SCCP`/`TCAP`/`MAP`) STP & MAP router importing `roaming-core`.
+
+Each protocol daemon keeps its own release cycle, container image, Helm chart, and CI interop suite while sharing a single control-plane and observability experience.
 
 ---
 
@@ -50,9 +61,9 @@ Build a clean, standalone, carrier-grade open-source **GTPv2-C (3GPP TS 29.274)*
 
 ---
 
-## Phase 2 (v0.2): Configuration GUI, Pluggable DB Config Backends & Monitoring Pack
+## Phase 2 (v0.2): Shared Control-Plane Module (`roaming-core`) — Config GUI, Pluggable DB Backends & Monitoring Pack
 
-Shared control-plane and observability layer usable by `gtp-proxy` first, then reused without modification by the DRA and STP components:
+Published as the shared Go module `roaming-core`, integrated into `gtp-proxy` first and imported directly by `diameter-dra` and `ss7-stp`:
 
 - **Pluggable Configuration Backends:**
   - **YAML file** (default, zero external dependencies, `SIGHUP` / fsnotify reload).
@@ -66,15 +77,15 @@ Shared control-plane and observability layer usable by `gtp-proxy` first, then r
   - Ready-to-deploy Prometheus scrape configs and Alertmanager alerting rules (peer down, Echo RTT spike, restart-counter change, session-table saturation, FS.20 drop/rate-limit spikes).
   - Prebuilt Grafana dashboards covering active sessions, throughput, per-peer Echo/RTT, restart counters, routing hit/miss breakdown, and FS.20 telemetry.
   - Live peer health overview in the GUI and structured, IMSI-masked JSON logs.
-- **GTP Data-Plane & Protocol Enhancements (v0.2):**
+- **GTP Data-Plane & Protocol Enhancements (`gtp-proxy` v0.2):**
   - Optional **eBPF/XDP GTP-U fast-path offload** for 10G+ throughput behind the existing dataplane interface.
   - Optional **GTPv1-C** (3GPP TS 29.060 Gn/Gp) legacy 2G/3G support and DNS NAPTR/SRV peer discovery.
 
 ---
 
-## Phase 3 (v0.3): DRA (`S6a`/`S6d` Diameter Routing Agent)
+## Phase 3 (v0.3): DRA (`S6a`/`S6d` Diameter Routing Agent — `diameter-dra`)
 
-Standalone Go binary sharing the suite's config/DB/GUI/monitoring layer:
+Standalone Go companion repository (`diameter-dra`) importing `roaming-core` for config/DB/GUI/monitoring:
 
 - **Protocol & Transport:** RFC 6733 Diameter base protocol + 3GPP TS 29.272 `S6a`/`S6d` over **SCTP (multi-homed)** and **TCP** (with optional TLS).
 - **IMSI-Range Routing:** Longest-prefix IMSI routing for `AIR` (318), `ULR` (316), `PUR` (321), `NOR` (323), plus reverse routing for HSS-initiated `CLR` (317), `IDR` (319), `DSR` (320), and `RSR` (322).
@@ -83,9 +94,9 @@ Standalone Go binary sharing the suite's config/DB/GUI/monitoring layer:
 
 ---
 
-## Phase 4 (v0.4): STP / SS7 SIGTRAN MAP Router (`M3UA`/`SCCP`/`TCAP`/`MAP`)
+## Phase 4 (v0.4): STP / SS7 SIGTRAN MAP Router (`ss7-stp`)
 
-Standalone Go binary sharing the suite's config/DB/GUI/monitoring layer:
+Standalone Go companion repository (`ss7-stp`) importing `roaming-core` for config/DB/GUI/monitoring:
 
 - **Protocol Stack:** SIGTRAN `SCTP` / `M3UA` (RFC 4666) → `SCCP` (ITU-T Q.713, GTT) → `TCAP` → `MAP` (3GPP TS 29.002).
 - **Routing & Translation:** IMSI and E.164 / E.214 Global Title Translation (GTT) and routing for 2G/3G roaming (`UpdateLocation`, `SendAuthenticationInfo`, `CancelLocation`, `InsertSubscriberData`) and MAP SMS (`SRI-SM`, `MT-FSM`, `MO-FSM`).
