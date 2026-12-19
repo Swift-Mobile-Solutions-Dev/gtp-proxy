@@ -25,11 +25,10 @@ type sessionTable struct {
 	mu   sync.Mutex
 	byID map[uint32]*session
 	n    int // number of sessions (not TEID entries)
-	max  int // 0 = unlimited
 }
 
-func newSessionTable(max int) *sessionTable {
-	return &sessionTable{byID: make(map[uint32]*session), max: max}
+func newSessionTable() *sessionTable {
+	return &sessionTable{byID: make(map[uint32]*session)}
 }
 
 // allocTEIDLocked returns an unused non-zero TEID.
@@ -46,11 +45,11 @@ func (t *sessionTable) allocTEIDLocked() uint32 {
 }
 
 // reserve creates a pending session and allocates its pgwFacing TEID. It
-// returns false when the session limit is reached.
-func (t *sessionTable) reserve(sgw, pgw netip.AddrPort, sgwTEID uint32) (*session, bool) {
+// returns false when limit sessions already exist (limit <= 0: unlimited).
+func (t *sessionTable) reserve(sgw, pgw netip.AddrPort, sgwTEID uint32, limit int) (*session, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.max > 0 && t.n >= t.max {
+	if limit > 0 && t.n >= limit {
 		return nil, false
 	}
 	s := &session{sgw: sgw, sgwTEID: sgwTEID, pgw: pgw}
@@ -98,6 +97,32 @@ func (t *sessionTable) lookup(teid uint32) (s *session, fromSGW bool) {
 		return nil, false
 	}
 	return s, s.sgwFacing == teid
+}
+
+// peerState is a consistent snapshot of a session's mutable fields.
+type peerState struct {
+	sgw, pgw         netip.AddrPort
+	sgwTEID, pgwTEID uint32
+	sgwFacing        uint32
+	pgwFacing        uint32
+}
+
+// view returns a snapshot of s taken under the table lock.
+func (t *sessionTable) view(s *session) peerState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return peerState{s.sgw, s.pgw, s.sgwTEID, s.pgwTEID, s.sgwFacing, s.pgwFacing}
+}
+
+// setPeerTEID records the C-TEID announced by the SGW (sgwSide) or the PGW.
+func (t *sessionTable) setPeerTEID(s *session, sgwSide bool, teid uint32) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sgwSide {
+		s.sgwTEID = teid
+	} else {
+		s.pgwTEID = teid
+	}
 }
 
 // len returns the number of sessions.

@@ -1,6 +1,7 @@
 package gtpc
 
 import (
+	"errors"
 	"net/netip"
 	"time"
 
@@ -117,7 +118,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 			return
 		}
-		s, ok := e.sess.reserve(src, pgw, peerTEID)
+		s, ok := e.sess.reserve(src, pgw, peerTEID, sessionLimit(cfg))
 		if !ok {
 			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeNoResources)
 			return
@@ -132,6 +133,13 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	if err != nil {
 		if x.sess != nil {
 			e.sess.remove(x.sess)
+		}
+		if errors.Is(err, errTxnTableFull) {
+			// Drop rather than answer: replying to a possibly spoofed source
+			// would turn the proxy into a reflector.
+			e.Stats.Dropped.Add(1)
+			e.log.Warn("transaction table full, dropping create session", "src", src)
+			return
 		}
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 		return
@@ -149,9 +157,10 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 		e.reject(src, t, 0, seq, causeContextNotFound)
 		return
 	}
-	peer, peerTEID, dest, destTEID, local := s.sgw, s.sgwTEID, s.pgw, s.pgwTEID, s.pgwFacing
+	v := e.sess.view(s)
+	peer, peerTEID, dest, destTEID, local := v.sgw, v.sgwTEID, v.pgw, v.pgwTEID, v.pgwFacing
 	if !fromSGW {
-		peer, peerTEID, dest, destTEID, local = s.pgw, s.pgwTEID, s.sgw, s.sgwTEID, s.sgwFacing
+		peer, peerTEID, dest, destTEID, local = v.pgw, v.pgwTEID, v.sgw, v.sgwTEID, v.sgwFacing
 	}
 	if peer != src {
 		e.Stats.Dropped.Add(1)
@@ -163,22 +172,26 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 		e.reject(src, t, peerTEID, seq, causeRequestRejected)
 		return
 	}
+	newTEID, changed := uint32(0), false
 	if f, n := rewriteFTEIDs(g.IEs, adv, local); n > 0 && f != nil {
-		// The requester announced a new C-TEID; use it from now on.
-		peerTEID = f.TEIDGREKey
-		if fromSGW {
-			s.sgwTEID = peerTEID
-		} else {
-			s.pgwTEID = peerTEID
-		}
+		// The requester announced a new C-TEID; applied once the forward is registered.
+		peerTEID, newTEID, changed = f.TEIDGREKey, f.TEIDGREKey, true
 	}
-	x :=&txn{origin: txnKey{src, seq}, msgType: t, respTEID: peerTEID, sess: s, fromSGW: fromSGW}
+	x := &txn{origin: txnKey{src, seq}, msgType: t, respTEID: peerTEID, sess: s, fromSGW: fromSGW}
 	ies := g.IEs
 	if err := e.txns.add(x, dest, now, func(seq uint32) ([]byte, error) {
 		return build(t, true, destTEID, seq, ies)
 	}); err != nil {
+		if errors.Is(err, errTxnTableFull) {
+			e.Stats.Dropped.Add(1)
+			e.log.Warn("transaction table full, dropping session request", "src", src)
+			return
+		}
 		e.reject(src, t, peerTEID, seq, causeRequestRejected)
 		return
+	}
+	if changed {
+		e.sess.setPeerTEID(s, fromSGW, newTEID)
 	}
 	e.Stats.Forwarded.Add(1)
 	e.send(x.fwd, dest)
@@ -229,17 +242,15 @@ func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8) {
 	// Responder is the PGW for SGW-originated requests, and vice versa; the
 	// F-TEID it announces must point at the proxy-owned TEID facing the
 	// original requester.
-	local := s.pgwFacing
+	v := e.sess.view(s)
+	local := v.pgwFacing
 	if x.fromSGW {
-		local = s.sgwFacing
+		local = v.sgwFacing
 	}
 	if adv, ok := e.advertise(e.cfg()); ok {
 		if f, n := rewriteFTEIDs(g.IEs, adv, local); n > 0 && f != nil {
-			if x.fromSGW {
-				s.pgwTEID = f.TEIDGREKey
-			} else {
-				s.sgwTEID = f.TEIDGREKey
-			}
+			// The responder is on the opposite side of the requester.
+			e.sess.setPeerTEID(s, !x.fromSGW, f.TEIDGREKey)
 		}
 	}
 	if g.Header.Type == msgDeleteSessionResp && (accepted(cause) || cause == causeContextNotFound) {

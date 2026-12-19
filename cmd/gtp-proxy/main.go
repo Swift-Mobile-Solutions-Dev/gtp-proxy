@@ -58,28 +58,28 @@ func run(args []string, stdout, stderr *os.File) int {
 	defer signal.Stop(hup)
 
 	cur := mgr.Current().Config
-	if cur.UsesSimple() {
-		// The bind address is fixed at startup; reloads change routing only.
-		addr, err := net.ResolveUDPAddr("udp", cur.Listeners.GTPC)
-		var conn *net.UDPConn
-		if err == nil {
-			conn, err = net.ListenUDP("udp", addr)
-		}
-		if err != nil {
-			log.Error("gtp-c listen failed", "addr", cur.Listeners.GTPC, "error", err)
-			return 1
-		}
-		eng, err := gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log})
-		if err != nil {
-			log.Error("gtp-c engine failed", "error", err)
-			return 1
-		}
-		go func() {
-			if err := eng.Run(ctx); err != nil {
-				log.Error("gtp-c engine stopped", "error", err)
-			}
-		}()
+	// The bind address is fixed at startup; reloads change routing, modes and
+	// limits only. The engine always runs so a reload that adds a simple-mode
+	// route is served without a restart.
+	addr, err := net.ResolveUDPAddr("udp", cur.Listeners.GTPC)
+	var conn *net.UDPConn
+	if err == nil {
+		conn, err = net.ListenUDP("udp", addr)
 	}
+	if err != nil {
+		log.Error("gtp-c listen failed", "addr", cur.Listeners.GTPC, "error", err)
+		return 1
+	}
+	eng, err := gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log})
+	if err != nil {
+		log.Error("gtp-c engine failed", "error", err)
+		return 1
+	}
+	go func() {
+		if err := eng.Run(ctx); err != nil {
+			log.Error("gtp-c engine stopped", "error", err)
+		}
+	}()
 
 	log.Info("gtp-proxy started", "version", version, "mode", cur.Mode)
 	mgr.Run(ctx, hup) // blocks until shutdown; listeners are added in later milestones

@@ -26,6 +26,12 @@ import (
 const (
 	DefaultT3 = 3 * time.Second
 	DefaultN3 = 3
+
+	// DefaultMaxSessions applies when security.max_sessions is 0.
+	DefaultMaxSessions = 100000
+	// DefaultMaxTransactions caps tracked transactions, bounding memory
+	// under spoofed floods.
+	DefaultMaxTransactions = 200000
 )
 
 // Options configure an Engine.
@@ -35,6 +41,8 @@ type Options struct {
 	Log    *slog.Logger
 	T3     time.Duration // retransmission interval; default DefaultT3
 	N3     int           // max retransmissions; default DefaultN3
+	// MaxTransactions caps tracked transactions; default DefaultMaxTransactions.
+	MaxTransactions int
 }
 
 // Stats are monotonically increasing engine counters.
@@ -64,7 +72,7 @@ func New(conn *net.UDPConn, o Options) (*Engine, error) {
 	if conn == nil || o.Config == nil {
 		return nil, errors.New("gtpc: conn and config are required")
 	}
-	e := &Engine{conn: conn, cfg: o.Config, log: o.Log, t3: o.T3, n3: o.N3, txns: newTxnTable()}
+	e := &Engine{conn: conn, cfg: o.Config, log: o.Log, t3: o.T3, n3: o.N3}
 	if e.log == nil {
 		e.log = slog.Default()
 	}
@@ -74,11 +82,11 @@ func New(conn *net.UDPConn, o Options) (*Engine, error) {
 	if e.n3 <= 0 {
 		e.n3 = DefaultN3
 	}
-	max := 0
-	if c := o.Config(); c != nil {
-		max = c.Config.Security.MaxSessions
+	if o.MaxTransactions <= 0 {
+		o.MaxTransactions = DefaultMaxTransactions
 	}
-	e.sess = newSessionTable(max)
+	e.txns = newTxnTable(o.MaxTransactions)
+	e.sess = newSessionTable()
 	return e, nil
 }
 
@@ -137,7 +145,8 @@ func (e *Engine) sweep(now time.Time) {
 	}
 	for _, x := range expired {
 		e.Stats.Expired.Add(1)
-		if x.creating && x.sess != nil {
+		// A lost Create or Delete must not leave a session behind.
+		if x.sess != nil && (x.creating || x.msgType == msgDeleteSessionReq) {
 			e.sess.remove(x.sess)
 		}
 		e.log.Debug("gtp-c transaction expired", "peer", x.out.peer, "type", x.msgType)
@@ -153,6 +162,15 @@ func (e *Engine) send(b []byte, to netip.AddrPort) {
 // normalize unmaps v4-in-v6 so addresses compare equal regardless of socket family.
 func normalize(a netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+}
+
+// sessionLimit reads security.max_sessions from the live snapshot, applying
+// DefaultMaxSessions when it is 0 so the table is never unbounded.
+func sessionLimit(c *config.CompiledConfig) int {
+	if n := c.Config.Security.MaxSessions; n > 0 {
+		return n
+	}
+	return DefaultMaxSessions
 }
 
 // advertise returns the address written into rewritten F-TEIDs.

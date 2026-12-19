@@ -14,6 +14,7 @@ const (
 	msgEchoResponse         = message.MsgTypeEchoResponse
 	msgCreateSessionRequest = message.MsgTypeCreateSessionRequest
 	msgCreateSessionResp    = message.MsgTypeCreateSessionResponse
+	msgDeleteSessionReq     = message.MsgTypeDeleteSessionRequest
 	msgDeleteSessionResp    = message.MsgTypeDeleteSessionResponse
 )
 
@@ -78,7 +79,9 @@ func causeOf(ies []*ie.IE) uint8 {
 	return 0
 }
 
-func accepted(cause uint8) bool { return cause >= causeRequestAccepted && cause <= causeAcceptedMaxValue }
+func accepted(cause uint8) bool {
+	return cause >= causeRequestAccepted && cause <= causeAcceptedMaxValue
+}
 
 // rewriteFTEIDs replaces every top-level F-TEID IE (Bearer Context
 // F-TEIDs, i.e. the user plane, are nested and therefore untouched) with one

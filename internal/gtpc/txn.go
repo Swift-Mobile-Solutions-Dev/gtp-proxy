@@ -1,10 +1,14 @@
 package gtpc
 
 import (
+	"errors"
 	"net/netip"
 	"sync"
 	"time"
 )
+
+// errTxnTableFull is returned by add when the in-flight limit is reached.
+var errTxnTableFull = errors.New("gtpc: transaction table full")
 
 // txnKey identifies a request on one side of the proxy: the remote peer and
 // the GTPv2 sequence number it used.
@@ -43,10 +47,11 @@ type txnTable struct {
 	byOut map[txnKey]*txn
 	byIn  map[txnKey]*txn
 	seq   uint32
+	max   int // maximum tracked transactions; <= 0 means unlimited
 }
 
-func newTxnTable() *txnTable {
-	return &txnTable{byOut: make(map[txnKey]*txn), byIn: make(map[txnKey]*txn)}
+func newTxnTable(max int) *txnTable {
+	return &txnTable{byOut: make(map[txnKey]*txn), byIn: make(map[txnKey]*txn), max: max}
 }
 
 // byOrigin returns the transaction created for a request already seen from
@@ -73,6 +78,9 @@ func (t *txnTable) byOutbound(k txnKey) *txn {
 func (t *txnTable) add(x *txn, dest netip.AddrPort, now time.Time, mk func(seq uint32) ([]byte, error)) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.max > 0 && len(t.byOut) >= t.max {
+		return errTxnTableFull
+	}
 	var seq uint32
 	for {
 		t.seq = (t.seq + 1) & 0xffffff
