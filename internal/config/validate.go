@@ -48,6 +48,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	c.validateReload(add)
+	c.validateRoamingCore(add)
 
 	if len(errs) == 0 {
 		return nil

@@ -76,3 +76,47 @@ security:
 #   url: "https://config.example.net/gtp-proxy.yaml"
 #   poll_interval: 60s
 #   bearer_token_env: GTP_PROXY_CONFIG_TOKEN
+
+# Optional roaming-core integration (github.com/Swift-Mobile-Solutions-Dev/roaming-core).
+# Omit the whole section to keep the classic behaviour. Changes to this section
+# need a restart; the file given with -config is always the bootstrap document.
+# roaming_core:
+#   # Where the live config comes from:
+#   #   yaml (default) - this file; reloaded on SIGHUP and on file changes
+#   #                    (fsnotify, incl. Kubernetes ConfigMap symlink swaps).
+#   #                    A legacy `reload:` pull keeps working.
+#   #   http           - roaming-core HTTP pull provider driven by `reload:`
+#   #                    (ETag, backoff); the remote document is a full gtp-proxy
+#   #                    YAML/JSON config. `reload:` and `roaming_core:` always
+#   #                    stay under local control.
+#   #   sql            - backends and IMSI-prefix routes live in a database
+#   #                    (PostgreSQL, MySQL or SQLite) as immutable revisions;
+#   #                    listeners, security, mode and peers stay in this file.
+#   #                    An empty database is seeded from this file's IMSI routes.
+#   backend: yaml
+#   # sql:
+#   #   driver: pgx # pgx | mysql | sqlite
+#   #   dsn_env: GTP_PROXY_DB_DSN # the DSN is read from this env var, never from YAML
+#   #   poll_interval: 30s
+#   #   auto_migrate: true
+#   log_level: info # debug | info | warn | error
+#
+#   # Embeddable Web Config GUI + REST API, mounted on the admin listener.
+#   # Roles: viewer (read, simulate), operator (stage + apply), admin (audit log).
+#   # Every action is audited; apply is validate -> diff -> persist -> atomic swap.
+#   # Writable with backend sql only; read-only with yaml and http.
+#   web_gui:
+#     enabled: true
+#     path_prefix: /config
+#     auth:
+#       mode: static # static | oidc | loopback (no credentials, loopback clients only)
+#       viewer_token_env: GTP_PROXY_GUI_VIEWER_TOKEN # >= 16 bytes, read from the env
+#       operator_token_env: GTP_PROXY_GUI_OPERATOR_TOKEN
+#       admin_token_env: GTP_PROXY_GUI_ADMIN_TOKEN
+#       # oidc:
+#       #   issuer: https://idp.example.net
+#       #   audience: gtp-proxy
+#       #   jwks_url: https://idp.example.net/jwks.json
+#       #   role_claim: roles
+#       #   role_map: {gtp-admins: admin, gtp-ops: operator}
+#     # simulator_disabled: false # POST <path_prefix>/api/v1/gtp/simulate

@@ -55,6 +55,9 @@ func (e *Engine) observeRecovery(ies []*ie.IE, src netip.AddrPort, now time.Time
 // observeEchoResponse treats an Echo Response as a Recovery observation only
 // when it answers an outstanding Echo Request from the proxy.
 func (e *Engine) observeEchoResponse(ies []*ie.IE, seq uint32, src netip.AddrPort, now time.Time) {
+	if _, ok := recoveryOf(ies); ok {
+		e.m.PeerUp(e.peerName(src.Addr()), true)
+	}
 	if rc, ok := recoveryOf(ies); ok && e.rec.ObserveResponse(src, seq, rc) {
 		e.peerRestarted(src.Addr(), now)
 	}
@@ -127,6 +130,7 @@ func (e *Engine) echoTick(now time.Time) {
 	}
 	for _, a := range down {
 		e.m.EchoTimeout(metrics.PlaneControl)
+		e.m.PeerUp(e.peerName(a), false)
 		e.log.Warn("peer not answering echo", "plane", metrics.PlaneControl, "peer", e.peerName(a), "addr", a)
 	}
 }

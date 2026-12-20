@@ -1,0 +1,25 @@
+{
+  "uid": "roaming-suite-overview",
+  "title": "Roaming Suite Overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "tags": ["roaming"],
+  "time": {"from": "now-6h", "to": "now"},
+  "refresh": "30s",
+  "templating": {"list": [{"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus", "label": "Datasource"}]},
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "Peers up", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "sum by (protocol) (roaming_peer_up)", "legendFormat": "{{protocol}}"}]},
+    {"id": 2, "type": "timeseries", "title": "Config reloads", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "sum by (source, result) (rate(roaming_config_reloads_total[5m]))", "legendFormat": "{{source}} {{result}}"}]},
+    {"id": 3, "type": "timeseries", "title": "Last successful reload age", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "time() - roaming_config_last_reload_timestamp_seconds", "legendFormat": "{{source}}"}]},
+    {"id": 4, "type": "timeseries", "title": "Active GTP sessions", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "gtp_active_sessions", "legendFormat": "sessions"}]}
+  ]
+}

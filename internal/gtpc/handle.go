@@ -158,6 +158,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		return
 	}
 	m, ok := cfg.Matcher.Lookup(imsi, apn)
+	e.m.RoutingLookup(ok && m.Backend != nil)
 	if !ok || m.Backend == nil {
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeMissingAPN)
 		return

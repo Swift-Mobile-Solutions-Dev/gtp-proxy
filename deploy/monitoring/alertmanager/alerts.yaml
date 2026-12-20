@@ -1,0 +1,46 @@
+# Prometheus alerting rules (routed by Alertmanager) for the roaming suite.
+# Copied from roaming-core monitoring/alertmanager/alerts.yaml; gtp-proxy
+# exports the roaming_* families it relies on alongside its gtp_* series.
+groups:
+  - name: roaming-suite
+    rules:
+      - alert: RoamingPeerDown
+        expr: roaming_peer_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Peer {{ $labels.peer }} ({{ $labels.protocol }}) is down"
+      - alert: RoamingPeerRTTSpike
+        expr: roaming_peer_rtt_seconds > 0.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Echo/DWR/BEAT RTT to {{ $labels.peer }} above 500ms"
+      - alert: RoamingPeerRestart
+        expr: changes(roaming_peer_restart_counter[10m]) > 0 or increase(roaming_peer_restarts_total[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Peer {{ $labels.peer }} restart counter changed"
+      - alert: RoamingConfigReloadFailure
+        expr: increase(roaming_config_reload_errors_total[10m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Config reload from {{ $labels.source }} failed; last-known-good retained"
+      - alert: RoamingTableSaturation
+        expr: roaming_table_utilization_ratio > 0.9
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.protocol }} {{ $labels.table }} table above 90% full"
+      - alert: RoamingSecurityDropSpike
+        expr: sum by (protocol, reason) (rate(roaming_security_drops_total[5m]))  > 10
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Security drops spiking for {{ $labels.protocol }} ({{ $labels.reason }})"
+      - alert: RoamingRateLimitDropSpike
+        expr: sum by (protocol) (rate(roaming_ratelimit_drops_total[5m])) > 10
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Rate-limit drops spiking for {{ $labels.protocol }}"

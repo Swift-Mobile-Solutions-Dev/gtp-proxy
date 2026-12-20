@@ -1,0 +1,19 @@
+{
+  "uid": "roaming-security-telemetry",
+  "title": "Roaming Security Telemetry",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "tags": ["roaming"],
+  "time": {"from": "now-6h", "to": "now"},
+  "refresh": "30s",
+  "templating": {"list": [{"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus", "label": "Datasource"}]},
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "Security drops by reason", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "sum by (protocol, reason) (rate(roaming_security_drops_total[5m]))", "legendFormat": "{{protocol}} {{reason}}"}]},
+    {"id": 2, "type": "timeseries", "title": "Rate-limit drops", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "sum by (protocol) (rate(roaming_ratelimit_drops_total[5m]))", "legendFormat": "{{protocol}}"}]}
+  ]
+}

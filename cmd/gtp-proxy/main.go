@@ -5,7 +5,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -13,11 +12,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Swift-Mobile-Solutions-Dev/roaming-core/pkg/logging"
+
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/admin"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpc"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/gtpu"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/rcore"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/session"
 )
 
@@ -40,7 +42,10 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 0
 	}
 
-	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	// roaming-core's logger masks IMSIs, MSISDNs and credentials in every
+	// message, attribute and error; its level can change at runtime.
+	lg := logging.New(stderr, logging.Options{})
+	log := lg.Logger
 
 	if *validate {
 		if _, err := config.LoadFile(*cfgPath); err != nil {
@@ -130,9 +135,42 @@ func run(args []string, stdout, stderr *os.File) int {
 		m.SetGTPUSource(func() metrics.GTPUCounters { return gtpuCounters(&relay.Stats) })
 	}
 	m.ConfigLoaded(mgr.Current().LoadedAt)
-	mgr.Subscribe(func(_, n *config.CompiledConfig) { m.ConfigLoaded(n.LoadedAt) })
+	if err := m.EnableSuite(); err != nil {
+		log.Error("roaming-core metrics failed", "error", err)
+		return 1
+	}
+	applyRuntimeSettings := func(c *config.CompiledConfig) {
+		names := make([]string, 0, len(c.Config.Peers))
+		for _, p := range c.Config.Peers {
+			names = append(names, p.Name)
+		}
+		m.SyncPeers(names)
+		if err := lg.SetLevelString(c.Config.RoamingCore.LogLevel); err != nil {
+			log.Warn("invalid log level ignored", "error", err)
+		}
+	}
+	applyRuntimeSettings(mgr.Current())
+	m.ObserveReload("file", float64(mgr.Current().LoadedAt.Unix()), nil)
+	mgr.Subscribe(func(_, n *config.CompiledConfig) { m.ConfigLoaded(n.LoadedAt); applyRuntimeSettings(n) })
+	mgr.SetResultHook(func(source string, err error) { m.ObserveReload(source, float64(time.Now().Unix()), err) })
 
 	adm := admin.New(aln, m, log)
+	rt, err := rcore.Start(ctx, rcore.Options{Mgr: mgr, Path: *cfgPath, Log: log})
+	if err != nil {
+		log.Error("roaming-core integration failed", "error", err)
+		return 1
+	}
+	defer rt.Close()
+	gui, err := rt.GUIHandler()
+	if err != nil {
+		log.Error("web gui failed", "error", err)
+		return 1
+	}
+	if gui != nil {
+		prefix := mgr.Current().Config.RoamingCore.WebGUI.PathPrefix
+		adm.Mount(prefix, gui)
+		log.Info("web config gui enabled", "path", prefix, "backend", rt.Backend(), "writable", rt.Writable())
+	}
 	go func() {
 		if err := adm.Run(ctx); err != nil {
 			log.Error("admin server stopped", "error", err)
@@ -153,7 +191,24 @@ func run(args []string, stdout, stderr *os.File) int {
 
 	adm.SetReady(true)
 	log.Info("gtp-proxy started", "version", version, "mode", cur.Mode, "admin", adm.Addr().String())
-	mgr.Run(ctx, hup) // blocks until shutdown; listeners are added in later milestones
+	// The yaml backend reloads on SIGHUP through the manager; sql and http hand
+	// SIGHUP to the roaming-core runtime instead.
+	var mgrHup <-chan os.Signal = hup
+	if rt.Backend() != config.BackendYAML {
+		mgrHup = nil
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-hup:
+					log.Info("SIGHUP received; reloading config")
+					rt.Reload(ctx)
+				}
+			}
+		}()
+	}
+	mgr.Run(ctx, mgrHup) // blocks until shutdown
 	log.Info("shutting down")
 	return 0
 }

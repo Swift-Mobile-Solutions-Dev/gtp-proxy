@@ -1,0 +1,19 @@
+{
+  "uid": "roaming-routing-breakdown",
+  "title": "Roaming Routing Breakdown",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "tags": ["roaming"],
+  "time": {"from": "now-6h", "to": "now"},
+  "refresh": "30s",
+  "templating": {"list": [{"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus", "label": "Datasource"}]},
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "Lookups by result", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "sum by (protocol, result) (rate(roaming_routing_lookups_total[5m]))", "legendFormat": "{{protocol}} {{result}}"}]},
+    {"id": 2, "type": "timeseries", "title": "Miss ratio", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+     "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+     "targets": [{"refId": "A", "expr": "sum by (protocol) (rate(roaming_routing_lookups_total{result=\"miss\"}[5m])) / sum by (protocol) (rate(roaming_routing_lookups_total[5m]))", "legendFormat": "{{protocol}}"}]}
+  ]
+}

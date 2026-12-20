@@ -37,6 +37,23 @@ go build -o bin/gtp-proxy ./cmd/gtp-proxy
 ./bin/gtp-proxy --config /etc/gtp-proxy/config.yaml
 ```
 
+## roaming-core Integration
+
+`gtp-proxy` shares its configuration, observability and operator UX primitives with the rest of the roaming suite through [`roaming-core`](https://github.com/Swift-Mobile-Solutions-Dev/roaming-core). Everything is optional and off by default; existing configs and CLI flags behave as before. See the commented `roaming_core:` section in [`configs/config.example.yaml`](configs/config.example.yaml).
+
+- **Pluggable config store (`roaming_core.backend`):**
+  - `yaml` (default): file reload on `SIGHUP` plus `fsnotify` (including Kubernetes ConfigMap symlink swaps).
+  - `http`: roaming-core HTTP pull provider (ETag, backoff) driven by `reload:`.
+  - `sql`: backends and IMSI-prefix routes stored as immutable revisions in PostgreSQL, MySQL or SQLite (DSN from an environment variable). Listeners, security, mode and peers stay in the bootstrap file; an empty database is seeded from it. The SQL store carries IMSI-prefix routes only (APN-qualified routes need `yaml` or `http`).
+  - Every backend is atomic and fail-closed: an invalid document never replaces the last-known-good config, and the failure is counted in `roaming_config_reload_errors_total`.
+- **Web Config GUI (`roaming_core.web_gui`):** mounted on the admin listener (default `/config`) with static-token or OIDC authentication, viewer/operator/admin roles, CSRF protection and an audit log (`GET /config/api/v1/audit`, admin only). Apply is validate → diff → persist → atomic swap. The GUI is writable with the `sql` backend and a read-only view for `yaml`/`http`. Secrets are read from environment variables, never from YAML. Keep the admin listener on a management network.
+- **Dry-run route simulator:** `POST /config/api/v1/gtp/simulate` with `{"imsi": "...", "apn": "...", "source": "<peer ip>"}` runs the same checks as Create Session handling (peer allowlist, IMSI validation, PLMN allowlist, longest-prefix IMSI + APN route lookup, effective mode) against the active config and returns the outcome, the selected route and every candidate route. It never touches live sessions. The roaming-core simulator is also available at `/config/api/v1/simulate`.
+- **Logging and metrics:** logs go through roaming-core's PII-masking `log/slog` handler (IMSIs, MSISDNs, DSNs and credentials are masked; level via `roaming_core.log_level`). `/metrics` serves the existing `gtp_*` series plus the shared `roaming_*` families (config reloads, peer up, routing lookups, security and rate-limit drops, peer restarts) with bounded, PII-free labels.
+- **Monitoring pack:** Grafana dashboards, Prometheus scrape config and Alertmanager rules live in [`deploy/monitoring`](deploy/monitoring).
+- **Conformance:** `internal/rcore` and `internal/metrics` run roaming-core's `pkg/testkit` checks (reload atomicity, fail-closed reload, PII log masking, suite metrics exposed and PII-free).
+
+Changes to the `roaming_core:` section itself (backend, GUI, auth) require a restart.
+
 ## Roadmap & Plan
 
 See [`docs/PLAN.md`](docs/PLAN.md) for the v0.1 architecture, design decisions, and live milestone tracker.
