@@ -162,7 +162,7 @@ func (t *Table) syncLocked(b *Bearer) error {
 			}
 			continue
 		}
-		f := Forward{LocalTEID: b.proxyU[from], From: from, Src: b.peer[from].Addr, Dst: dst, SessionID: b.s.ID}
+		f := Forward{LocalTEID: b.proxyU[from], From: from, Src: b.peer[from].Addr, Dst: dst, Reverse: b.peer[from], SessionID: b.s.ID}
 		if err := t.dp.Upsert(f); err != nil {
 			errs = append(errs, err)
 			continue

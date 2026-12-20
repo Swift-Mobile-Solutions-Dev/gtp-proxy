@@ -37,6 +37,12 @@ type txn struct {
 	pending []*session.Bearer // Create Bearer Request: bearers awaiting their EBI
 	delLBI  uint8             // Delete Bearer Request: linked EBI (whole PDN connection)
 	delEBIs []uint8           // Delete Bearer Request: bearers being deleted
+	// Create Session failover state: the backend tried, the remaining
+	// candidates, the effective mode and a copy of the original request.
+	backend string
+	alts    []target
+	mode    string
+	raw     []byte
 	// internal marks proxy-originated requests (teardown): the response is
 	// swallowed instead of relayed.
 	internal bool
@@ -143,7 +149,7 @@ type resend struct {
 // retry on its own). Completed exchanges are kept for hold to absorb late
 // originator retransmissions. It returns the retransmissions to send and the
 // expired transactions.
-func (t *txnTable) sweep(now time.Time, t3 time.Duration, n3 int, hold time.Duration) (rs []resend, expired []*txn) {
+func (t *txnTable) sweep(now time.Time, t3 time.Duration, n3 int, hold time.Duration) (rs []resend, expired, failover []*txn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, x := range t.byOut {
@@ -156,6 +162,12 @@ func (t *txnTable) sweep(now time.Time, t3 time.Duration, n3 int, hold time.Dura
 		if now.Sub(x.sentAt) < t3 {
 			continue
 		}
+		if len(x.alts) > 0 {
+			// A Create Session with another backend to try is moved on after
+			// the first unanswered T3 instead of being retransmitted.
+			failover = append(failover, x)
+			continue
+		}
 		if x.retries >= n3 {
 			t.deleteLocked(x)
 			expired = append(expired, x)
@@ -165,7 +177,7 @@ func (t *txnTable) sweep(now time.Time, t3 time.Duration, n3 int, hold time.Dura
 		x.sentAt = now
 		rs = append(rs, resend{to: x.out.peer, data: x.fwd})
 	}
-	return rs, expired
+	return rs, expired, failover
 }
 
 // cached returns the stored response of a completed transaction, or nil.

@@ -21,9 +21,11 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/backend"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/config"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/guard"
 	"github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/internal/metrics"
@@ -66,6 +68,9 @@ type Options struct {
 	// Recovery is the restart counter advertised in Echo messages; default
 	// derived from the start time so a restarted proxy changes it.
 	Recovery *uint8
+	// ExtraConns are additional bound sockets (multi-IP / dual-stack); conn
+	// passed to New is the primary one.
+	ExtraConns []*net.UDPConn
 }
 
 // DefaultSessionSweep is the default session reclaim interval.
@@ -84,14 +89,19 @@ type Stats struct {
 
 // Engine is the Simple Mode GTPv2-C relay.
 type Engine struct {
-	conn  *net.UDPConn
-	cfg   func() *config.CompiledConfig
-	log   *slog.Logger
-	t3    time.Duration
-	n3    int
-	txns  *txnTable
-	sess  *session.Table
-	Stats Stats
+	socks     []sock // bound GTPv2-C sockets (several for multi-IP / dual-stack)
+	replyConn atomic.Pointer[net.UDPConn]
+	hmu       sync.Mutex // serialises handle across sockets
+	health    *backend.Health
+	draining  atomic.Bool
+	ovl       overload
+	cfg       func() *config.CompiledConfig
+	log       *slog.Logger
+	t3        time.Duration
+	n3        int
+	txns      *txnTable
+	sess      *session.Table
+	Stats     Stats
 
 	sessSweep time.Duration
 	localSeq  atomic.Uint32 // origin ids of proxy-originated transactions
@@ -109,7 +119,13 @@ func New(conn *net.UDPConn, o Options) (*Engine, error) {
 	if conn == nil || o.Config == nil {
 		return nil, errors.New("gtpc: conn and config are required")
 	}
-	e := &Engine{conn: conn, cfg: o.Config, log: o.Log, t3: o.T3, n3: o.N3}
+	e := &Engine{cfg: o.Config, log: o.Log, t3: o.T3, n3: o.N3, health: backend.NewHealth()}
+	e.socks = append(e.socks, newSock(conn))
+	for _, c := range o.ExtraConns {
+		if c != nil {
+			e.socks = append(e.socks, newSock(c))
+		}
+	}
 	if e.log == nil {
 		e.log = slog.Default()
 	}
@@ -155,23 +171,21 @@ func (e *Engine) Run(ctx context.Context) error {
 		<-ctx.Done()
 		// Session state is lost with the process: release the peers' side.
 		e.teardownAll(time.Now())
-		_ = e.conn.Close()
+		for _, s := range e.socks {
+			_ = s.conn.Close()
+		}
 	}()
 	go e.janitor(ctx)
 	go e.echoLoop(ctx)
 
-	buf := make([]byte, 65535)
-	for {
-		n, src, err := e.conn.ReadFromUDPAddrPort(buf)
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return nil
-			}
-			e.log.Warn("gtp-c read failed", "error", err)
-			continue
-		}
-		e.handle(buf[:n], normalize(src), time.Now())
+	var wg sync.WaitGroup
+	for _, s := range e.socks[1:] {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.readLoop(ctx, s) }()
 	}
+	e.readLoop(ctx, e.socks[0])
+	wg.Wait()
+	return nil
 }
 
 func (e *Engine) janitor(ctx context.Context) {
@@ -198,13 +212,19 @@ func (e *Engine) janitor(ctx context.Context) {
 // sweep runs the transaction timers once.
 func (e *Engine) sweep(now time.Time) {
 	hold := e.t3*time.Duration(e.n3) + e.t3
-	rs, expired := e.txns.sweep(now, e.t3, e.n3, hold)
+	rs, expired, failover := e.txns.sweep(now, e.t3, e.n3, hold)
 	for _, r := range rs {
 		e.Stats.Retransmits.Add(1)
 		e.send(r.data, r.to)
 	}
+	for _, x := range failover {
+		e.failoverCreate(x, failoverTimeout, now)
+	}
 	for _, x := range expired {
 		e.Stats.Expired.Add(1)
+		if x.backend != "" {
+			e.health.MarkDown(x.backend, e.downFor(e.cfg()), now)
+		}
 		// A lost Create or Delete must not leave a session behind.
 		if x.sess != nil && (x.creating || x.msgType == msgDeleteSessionReq) {
 			e.sess.Remove(x.sess)
@@ -217,9 +237,15 @@ func (e *Engine) sweep(now time.Time) {
 }
 
 func (e *Engine) send(b []byte, to netip.AddrPort) {
-	if _, err := e.conn.WriteToUDPAddrPort(b, to); err != nil {
+	if err := e.trySend(b, to); err != nil {
 		e.log.Warn("gtp-c write failed", "to", to, "error", err)
 	}
+}
+
+// trySend is send returning the write error (used to fail over).
+func (e *Engine) trySend(b []byte, to netip.AddrPort) error {
+	_, err := e.connFor(to.Addr()).WriteToUDPAddrPort(b, to)
+	return err
 }
 
 // normalize unmaps v4-in-v6 so addresses compare equal regardless of socket family.
@@ -234,36 +260,4 @@ func sessionLimit(c *config.CompiledConfig) int {
 		return n
 	}
 	return DefaultMaxSessions
-}
-
-// advertiseU returns the address written into rewritten user-plane F-TEIDs:
-// listeners.gtp-u-advertise, else a specific gtp-u bind address, else the
-// C-plane advertise address (a single external proxy IP).
-func (e *Engine) advertiseU(c *config.CompiledConfig) (netip.Addr, bool) {
-	if s := c.Config.Listeners.GTPUAdvertise; s != "" {
-		if a, err := netip.ParseAddr(s); err == nil {
-			return a.Unmap(), true
-		}
-	}
-	if host, _, err := net.SplitHostPort(c.Config.Listeners.GTPU); err == nil {
-		if a, err := netip.ParseAddr(host); err == nil && !a.IsUnspecified() {
-			return a.Unmap(), true
-		}
-	}
-	return e.advertise(c)
-}
-
-// advertise returns the address written into rewritten F-TEIDs.
-func (e *Engine) advertise(c *config.CompiledConfig) (netip.Addr, bool) {
-	if s := c.Config.Listeners.GTPCAdvertise; s != "" {
-		if a, err := netip.ParseAddr(s); err == nil {
-			return a.Unmap(), true
-		}
-	}
-	if ap, ok := e.conn.LocalAddr().(*net.UDPAddr); ok {
-		if a, ok := netip.AddrFromSlice(ap.IP); ok && !a.IsUnspecified() {
-			return a.Unmap(), true
-		}
-	}
-	return netip.Addr{}, false
 }

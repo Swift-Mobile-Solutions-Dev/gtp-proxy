@@ -62,8 +62,12 @@ func run(args []string, stdout, stderr *os.File) int {
 		return 1
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	// sigCtx fires on SIGINT/SIGTERM and starts the graceful drain; ctx is what
+	// the components run on and is cancelled only once the drain is over.
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -72,13 +76,9 @@ func run(args []string, stdout, stderr *os.File) int {
 	// The bind address is fixed at startup; reloads change routing, modes and
 	// limits only. The engine always runs so a reload that adds a simple-mode
 	// route is served without a restart.
-	addr, err := net.ResolveUDPAddr("udp", cur.Listeners.GTPC)
-	var conn *net.UDPConn
-	if err == nil {
-		conn, err = net.ListenUDP("udp", addr)
-	}
+	cconns, err := listenUDP(cur.Listeners.GTPCBinds())
 	if err != nil {
-		log.Error("gtp-c listen failed", "addr", cur.Listeners.GTPC, "error", err)
+		log.Error("gtp-c listen failed", "addrs", cur.Listeners.GTPCBinds(), "error", err)
 		return 1
 	}
 	// Admin (/metrics, /healthz, /readyz) is bound up front so a port clash
@@ -94,18 +94,17 @@ func run(args []string, stdout, stderr *os.File) int {
 	var eng *gtpc.Engine
 	var dp session.DataplaneSync
 	var relay *gtpu.Relay
-	if cur.Listeners.GTPU != "" {
-		uaddr, uerr := net.ResolveUDPAddr("udp", cur.Listeners.GTPU)
-		var uconn *net.UDPConn
-		if uerr == nil {
-			uconn, uerr = net.ListenUDP("udp", uaddr)
-		}
+	if ubinds := cur.Listeners.GTPUBinds(); len(ubinds) > 0 {
+		uconns, uerr := listenUDP(ubinds)
 		if uerr != nil {
-			log.Error("gtp-u listen failed", "addr", cur.Listeners.GTPU, "error", uerr)
+			log.Error("gtp-u listen failed", "addrs", ubinds, "error", uerr)
 			return 1
 		}
-		relay, err = gtpu.New(uconn, gtpu.Options{
-			Log: log,
+		pol := gtpu.PolicyFromConfig(cur.GTPU)
+		relay, err = gtpu.New(uconns[0], gtpu.Options{
+			ExtraConns: uconns[1:],
+			Policy:     &pol,
+			Log:        log,
 			OnActivity: func(teid uint32, now time.Time) {
 				eng.SessionTable().TouchU(teid, now)
 			},
@@ -125,12 +124,13 @@ func run(args []string, stdout, stderr *os.File) int {
 		}
 		dp = relay
 	}
-	eng, err = gtpc.New(conn, gtpc.Options{Config: mgr.Current, Log: log, Dataplane: dp, Metrics: m})
+	eng, err = gtpc.New(cconns[0], gtpc.Options{Config: mgr.Current, Log: log, Dataplane: dp, Metrics: m, ExtraConns: cconns[1:]})
 	if err != nil {
 		log.Error("gtp-c engine failed", "error", err)
 		return 1
 	}
 	m.SetSessionsFunc(eng.Sessions)
+	m.SetBackendSource(eng.BackendStates)
 	if relay != nil {
 		m.SetGTPUSource(func() metrics.GTPUCounters { return gtpuCounters(&relay.Stats) })
 	}
@@ -145,6 +145,9 @@ func run(args []string, stdout, stderr *os.File) int {
 			names = append(names, p.Name)
 		}
 		m.SyncPeers(names)
+		if relay != nil {
+			relay.SetPolicy(gtpu.PolicyFromConfig(c.Config.GTPU))
+		}
 		if err := lg.SetLevelString(c.Config.RoamingCore.LogLevel); err != nil {
 			log.Warn("invalid log level ignored", "error", err)
 		}
@@ -208,7 +211,14 @@ func run(args []string, stdout, stderr *os.File) int {
 			}
 		}()
 	}
-	mgr.Run(ctx, mgrHup) // blocks until shutdown
+	go func() {
+		<-sigCtx.Done()
+		stop() // a second signal terminates immediately
+		log.Info("shutdown requested")
+		drain(eng, adm.SetReady, mgr.Current().Config.DrainTimeout, log)
+		cancel()
+	}()
+	mgr.Run(ctx, mgrHup) // blocks until the drain is over
 	log.Info("shutting down")
 	return 0
 }

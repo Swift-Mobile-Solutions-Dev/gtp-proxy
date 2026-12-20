@@ -45,9 +45,9 @@ func toShared(c *config.Config, withAPN bool) *rc.Config {
 				continue
 			}
 			prio = 0
-			out.Routes.APN = append(out.Routes.APN, rc.Route{Match: r.APN, Peer: r.Backend, Name: name})
+			out.Routes.APN = append(out.Routes.APN, rc.Route{Match: r.APN, Peer: r.Primary(), Name: name})
 		}
-		out.Routes.IMSI = append(out.Routes.IMSI, rc.Route{Match: r.IMSIPrefix, Peer: r.Backend, Priority: prio, Name: name})
+		out.Routes.IMSI = append(out.Routes.IMSI, rc.Route{Match: r.IMSIPrefix, Peer: r.Primary(), Priority: prio, Name: name})
 	}
 	seen := map[string]bool{}
 	for _, p := range c.Peers {
@@ -91,13 +91,16 @@ func Overlay(base *config.Config, shared *rc.Config) (*config.Config, error) {
 	baseRoutes := make(map[string]config.Route, len(base.Routes))
 	for _, r := range base.Routes {
 		if r.APN == "" {
-			baseRoutes[r.IMSIPrefix+"|"+r.Backend] = r
+			baseRoutes[r.IMSIPrefix+"|"+r.Primary()] = r
 		}
 	}
 	out.Routes = make([]config.Route, 0, len(shared.Routes.IMSI))
 	for _, r := range shared.Routes.IMSI {
-		nr := baseRoutes[r.Match+"|"+r.Peer] // keeps the per-route mode override
-		nr.IMSIPrefix, nr.Backend, nr.APN = r.Match, r.Peer, ""
+		nr := baseRoutes[r.Match+"|"+r.Peer] // keeps the per-route mode override and backend pool
+		nr.IMSIPrefix, nr.APN = r.Match, ""
+		if len(nr.Backends) == 0 {
+			nr.Backend = r.Peer
+		}
 		out.Routes = append(out.Routes, nr)
 	}
 	if len(shared.Allowlist.IMSIPrefixes) > 0 {

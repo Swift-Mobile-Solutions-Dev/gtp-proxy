@@ -17,6 +17,7 @@ func gtpuCounters(s *gtpu.Stats) metrics.GTPUCounters {
 			"spoofed_source":   s.DropSrcMismatch.Load(),
 			"tx_error":         s.DropTxError.Load(),
 			"rate_limited":     s.DropRateLimited.Load(),
+			"mtu_exceeded":     s.DropMTU.Load(),
 		},
 	}
 }

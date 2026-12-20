@@ -18,6 +18,9 @@ type CompiledConfig struct {
 
 	peers []compiledPeer
 	plmns map[string]struct{}
+
+	backendByAP map[netip.AddrPort]string // every backend's control endpoint
+	poolByAddr  map[netip.Addr]string     // backends of multi-member pools, by IP
 }
 
 // PLMNAllowed reports whether imsi belongs to security.allowed_plmns. An empty
@@ -49,6 +52,7 @@ func Compile(c *Config) *CompiledConfig {
 		backends[c.Backends[i].Name] = &c.Backends[i]
 	}
 	cc.Matcher = newMatcher(c, backends)
+	cc.indexBackends(c, backends)
 	if len(c.Security.AllowedPLMNs) > 0 {
 		cc.plmns = make(map[string]struct{}, len(c.Security.AllowedPLMNs))
 		for _, p := range c.Security.AllowedPLMNs {
@@ -88,8 +92,11 @@ func hashBytes(b []byte) string {
 // Match is the result of a routing lookup.
 type Match struct {
 	Route   *Route
-	Backend *Backend
-	Mode    string // effective mode (route override or global)
+	Backend *Backend // preferred backend (first of Pool)
+	Mode    string   // effective mode (route override or global)
+	// Pool is the route's backends ordered by priority; a plain `backend:`
+	// yields a pool of one.
+	Pool []PoolMember
 }
 
 type entry struct {
@@ -108,9 +115,14 @@ func newMatcher(c *Config, backends map[string]*Backend) *Matcher {
 	seenLen := map[int]bool{}
 	for i := range c.Routes {
 		r := &c.Routes[i]
+		pool := resolvePool(r, backends)
+		var primary *Backend
+		if len(pool) > 0 {
+			primary = pool[0].Backend
+		}
 		m.byPrefix[r.IMSIPrefix] = append(m.byPrefix[r.IMSIPrefix], entry{
 			apn:   normAPN(r.APN),
-			match: Match{Route: r, Backend: backends[r.Backend], Mode: r.effectiveMode(c.Mode)},
+			match: Match{Route: r, Backend: primary, Mode: r.effectiveMode(c.Mode), Pool: pool},
 		})
 		seenLen[len(r.IMSIPrefix)] = true
 	}

@@ -86,7 +86,10 @@ func (c *Config) needsGTPU() bool {
 }
 
 func (c *Config) validateListeners(add func(string, ...any)) {
-	named := map[string]string{"gtp-c": c.Listeners.GTPC, "admin": c.Listeners.Admin}
+	named := map[string]string{"admin": c.Listeners.Admin}
+	if c.Listeners.GTPC != "" {
+		named["gtp-c"] = c.Listeners.GTPC
+	}
 	names := make([]string, 0, len(named))
 	for n := range named {
 		names = append(names, n)
@@ -97,6 +100,7 @@ func (c *Config) validateListeners(add func(string, ...any)) {
 			add("listeners.%s %q: %v", n, named[n], err)
 		}
 	}
+	c.validateCarrier(add)
 	if a := c.Listeners.GTPCAdvertise; a != "" {
 		if _, err := netip.ParseAddr(a); err != nil {
 			add("listeners.gtp-c-advertise %q: %v", a, err)
@@ -108,7 +112,7 @@ func (c *Config) validateListeners(add func(string, ...any)) {
 		}
 	}
 	if c.Listeners.GTPU == "" {
-		if c.needsGTPU() {
+		if c.needsGTPU() && len(c.Listeners.GTPUAddrs) == 0 {
 			add("listeners.gtp-u is required when mode (or any route mode) is %s", ModeFull)
 		}
 	} else if err := validListenAddr(c.Listeners.GTPU); err != nil {
@@ -224,13 +228,31 @@ func (c *Config) validateRoutes(backends map[string]*Backend, add func(string, .
 		if r.Mode != "" && !validMode(r.Mode) {
 			add("routes[%d]: mode %q invalid", i, r.Mode)
 		}
-		b, ok := backends[r.Backend]
-		if !ok {
-			add("routes[%d]: unknown backend %q", i, r.Backend)
+		if r.Backend != "" && len(r.Backends) > 0 {
+			add("routes[%d]: backend and backends are mutually exclusive", i)
 			continue
 		}
-		if r.effectiveMode(c.Mode) == ModeFull && b.UserPlane == "" {
-			add("routes[%d]: backend %q needs user_plane for full mode", i, r.Backend)
+		if len(r.Members()) == 0 {
+			add("routes[%d]: backend or backends is required", i)
+			continue
+		}
+		members := map[string]bool{}
+		for j, m := range r.Members() {
+			if members[m.Name] {
+				add("routes[%d].backends[%d]: duplicate backend %q", i, j, m.Name)
+			}
+			members[m.Name] = true
+			if m.Priority < 0 || m.Weight < 0 {
+				add("routes[%d].backends[%d]: priority and weight must be >= 0", i, j)
+			}
+			b, ok := backends[m.Name]
+			if !ok {
+				add("routes[%d]: unknown backend %q", i, m.Name)
+				continue
+			}
+			if r.effectiveMode(c.Mode) == ModeFull && b.UserPlane == "" {
+				add("routes[%d]: backend %q needs user_plane for full mode", i, m.Name)
+			}
 		}
 	}
 }
