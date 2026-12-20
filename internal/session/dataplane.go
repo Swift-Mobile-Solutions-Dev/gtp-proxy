@@ -38,6 +38,9 @@ type Forward struct {
 	From      Side       // side the packet is received from
 	Src       netip.Addr // expected source address; invalid means "any"
 	Dst       Endpoint   // egress tunnel endpoint
+	// Reverse is the sender's own tunnel endpoint (where it receives the
+	// opposite direction). It lets the relay return ICMP errors; may be invalid.
+	Reverse   Endpoint
 	SessionID uint64
 }
 

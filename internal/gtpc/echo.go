@@ -57,6 +57,7 @@ func (e *Engine) observeRecovery(ies []*ie.IE, src netip.AddrPort, now time.Time
 func (e *Engine) observeEchoResponse(ies []*ie.IE, seq uint32, src netip.AddrPort, now time.Time) {
 	if _, ok := recoveryOf(ies); ok {
 		e.m.PeerUp(e.peerName(src.Addr()), true)
+		e.echoUp(e.cfg(), src.Addr())
 	}
 	if rc, ok := recoveryOf(ies); ok && e.rec.ObserveResponse(src, seq, rc) {
 		e.peerRestarted(src.Addr(), now)
@@ -112,13 +113,29 @@ func (e *Engine) echoLoop(ctx context.Context) {
 			e.echoTick(now)
 		case <-pk.C:
 			addrs := e.sess.PeerAddrs()
-			e.rec.Retain(func(a netip.Addr) bool { _, ok := addrs[a]; return ok })
+			c := e.cfg()
+			e.rec.Retain(func(a netip.Addr) bool {
+				if _, ok := addrs[a]; ok {
+					return true
+				}
+				if c != nil {
+					_, ok := c.PoolBackend(a)
+					return ok
+				}
+				return false
+			})
 		}
 	}
 }
 
 func (e *Engine) echoTick(now time.Time) {
 	c := e.cfg()
+	if c != nil {
+		// Backends of failover pools are monitored even without sessions.
+		for _, ap := range c.PoolEndpoints() {
+			e.rec.Track(ap, now)
+		}
+	}
 	send, down := e.rec.Tick(now, func(a netip.Addr) time.Duration { return e.echoInterval(c, a) }, 0)
 	for _, to := range send {
 		seq := e.echoSeq.Add(1) & 0xffffff
@@ -131,6 +148,7 @@ func (e *Engine) echoTick(now time.Time) {
 	for _, a := range down {
 		e.m.EchoTimeout(metrics.PlaneControl)
 		e.m.PeerUp(e.peerName(a), false)
+		e.echoDown(c, a, now)
 		e.log.Warn("peer not answering echo", "plane", metrics.PlaneControl, "peer", e.peerName(a), "addr", a)
 	}
 }

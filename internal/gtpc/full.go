@@ -17,7 +17,7 @@ func (e *Engine) planFullRequest(g *message.Generic, x *txn, from session.Side, 
 		x.delLBI, x.delEBIs = parseDeleteBearer(g.IEs)
 		return nil, true
 	}
-	uadv, ok := e.advertiseU(cfg)
+	uadv, ok := e.advertiseU(cfg, e.sess.View(s).Peer[from.Peer()].Addr())
 	if !ok {
 		return nil, false
 	}
@@ -65,7 +65,7 @@ func (e *Engine) fullResponse(g *message.Generic, x *txn, cause uint8, responder
 			return true
 		}
 	}
-	uadv, ok := e.advertiseU(e.cfg())
+	uadv, ok := e.advertiseU(e.cfg(), x.origin.peer.Addr())
 	if !ok {
 		e.discard(s, x.pending)
 		return false

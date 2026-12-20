@@ -90,8 +90,14 @@ func TestForwardRewritesTEID(t *testing.T) {
 	if binary.BigEndian.Uint32(got[4:8]) != 0x200 || string(got[8:]) != "hello" {
 		t.Fatalf("bad forwarded packet % x", got)
 	}
+	// Counters and the activity hook run right after the send returns, which
+	// can be after the datagram has been received here.
+	deadline := time.Now().Add(time.Second)
+	for (r.Stats.TxPackets.Load() != 1 || touched.Load() != 0x100) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if r.Stats.TxPackets.Load() != 1 || r.Stats.RxPackets.Load() != 1 || touched.Load() != 0x100 {
-		t.Fatalf("stats/touch: %+v touched=%x", &r.Stats, touched.Load())
+		t.Fatalf("stats/touch: tx=%d rx=%d touched=%x", r.Stats.TxPackets.Load(), r.Stats.RxPackets.Load(), touched.Load())
 	}
 	r.Delete(0x100)
 	if r.Rules() != 0 {
@@ -122,8 +128,14 @@ func TestUnknownTEIDErrorIndication(t *testing.T) {
 	if teid, ok := parseErrorIndication(got, h); !ok || teid != 0xdead {
 		t.Fatalf("teid = %x ok=%v", teid, ok)
 	}
+	// The counter is bumped right after the send returns, which can be after
+	// the datagram has been received here.
+	deadline := time.Now().Add(time.Second)
+	for r.Stats.ErrIndSent.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if r.Stats.DropUnknownTEID.Load() != 1 || r.Stats.ErrIndSent.Load() != 1 {
-		t.Fatalf("stats %+v", &r.Stats)
+		t.Fatalf("stats: unknown_teid=%d err_ind_sent=%d", r.Stats.DropUnknownTEID.Load(), r.Stats.ErrIndSent.Load())
 	}
 }
 

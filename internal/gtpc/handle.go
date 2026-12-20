@@ -100,7 +100,15 @@ func (e *Engine) reject(src netip.AddrPort, reqType uint8, teid, seq uint32, cau
 func (e *Engine) rejectWhy(why string, src netip.AddrPort, reqType uint8, teid, seq uint32, cause uint8) {
 	e.Stats.Rejected.Add(1)
 	e.m.Reject(why, e.peerName(src.Addr()))
-	b, err := build(reqType+1, true, teid, seq, []*ie.IE{ie.NewCause(cause, 0, 0, 0, nil)})
+	ies := []*ie.IE{ie.NewCause(cause, 0, 0, 0, nil)}
+	if reqType == msgCreateSessionRequest {
+		if c := e.cfg(); c != nil {
+			if o := e.localOCI(c, time.Now()); o != nil {
+				ies = append(ies, o)
+			}
+		}
+	}
+	b, err := build(reqType+1, true, teid, seq, ies)
 	if err == nil {
 		e.send(b, src)
 	}
@@ -108,6 +116,7 @@ func (e *Engine) rejectWhy(why string, src netip.AddrPort, reqType uint8, teid, 
 
 func (e *Engine) handleRequest(g *message.Generic, src netip.AddrPort, cfg *config.CompiledConfig, now time.Time) {
 	if !e.allow(cfg, src, g.Header.Type, now) {
+		e.ovl.noteRateLimited(now)
 		e.drop(metrics.CauseRateLimited, src.Addr())
 		return
 	}
@@ -149,6 +158,10 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeMandatoryIEMissing)
 		return
 	}
+	if e.draining.Load() {
+		e.rejectWhy(metrics.RejectDraining, src, msgCreateSessionRequest, peerTEID, seq, causeNoResources)
+		return
+	}
 	if cfg.Config.Security.StrictIMSIValidation && !guard.ValidIMSI(imsi) {
 		e.rejectWhy(metrics.RejectInvalidIMSI, src, msgCreateSessionRequest, peerTEID, seq, causeInvalidFormat)
 		return
@@ -163,25 +176,54 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeMissingAPN)
 		return
 	}
-	pgw, err := netip.ParseAddrPort(m.Backend.Control)
-	if err != nil || (m.Mode != config.ModeSimple1a && m.Mode != config.ModeSimple1b && m.Mode != config.ModeFull) {
+	if m.Mode != config.ModeSimple1a && m.Mode != config.ModeSimple1b && m.Mode != config.ModeFull {
 		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 		return
 	}
-	pgw = normalize(pgw)
+	cands, allShed := e.selectTargets(m, now)
+	if allShed {
+		e.rejectWhy(metrics.RejectOCIShed, src, msgCreateSessionRequest, peerTEID, seq, causeNoResources)
+		return
+	}
+	if len(cands) == 0 {
+		e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
+		return
+	}
+	// The retained copy lets a failover restart the request from scratch; the
+	// F-TEID rewrite below mutates g.
+	var raw []byte
+	if len(cands) > 1 {
+		raw, _ = g.Marshal()
+	}
+	e.startCreate(g, raw, src, cfg, m.Mode, cands, now, false)
+}
 
-	x := &txn{origin: txnKey{src, seq}, msgType: msgCreateSessionRequest, respTEID: peerTEID, fromSGW: true, started: now}
+// startCreate forwards a Create Session Request to cands[0], keeping the rest
+// as failover alternatives. retry marks a failover restart (the request was
+// already counted and the originator's transaction may be known).
+func (e *Engine) startCreate(g *message.Generic, raw []byte, src netip.AddrPort, cfg *config.CompiledConfig, mode string, cands []target, now time.Time, retry bool) {
+	seq := g.Header.SequenceNumber
+	sender := senderFTEID(g.IEs)
+	var peerTEID uint32
+	if sender != nil {
+		peerTEID = sender.TEIDGREKey
+	}
+	imsi, apn, _ := imsiAPN(g.IEs)
+	pgw := cands[0].addr
+
+	x := &txn{origin: txnKey{src, seq}, msgType: msgCreateSessionRequest, respTEID: peerTEID, fromSGW: true, started: now,
+		backend: cands[0].name, alts: cands[1:], mode: mode, raw: raw}
 	ies := g.IEs
 	var plan *bearerPlan
-	if m.Mode != config.ModeSimple1a {
-		full := m.Mode == config.ModeFull
-		adv, ok := e.advertise(cfg)
+	if mode != config.ModeSimple1a {
+		full := mode == config.ModeFull
+		adv, ok := e.advertise(cfg, pgw.Addr())
 		if !ok {
 			e.log.Error("simple-1b and full mode require listeners.gtp-c-advertise or a specific gtp-c bind address")
 			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
 			return
 		}
-		uadv, ok := e.advertiseU(cfg)
+		uadv, ok := e.advertiseU(cfg, pgw.Addr())
 		if full && !ok {
 			e.log.Error("full mode requires an S8-U advertise address")
 			e.reject(src, msgCreateSessionRequest, peerTEID, seq, causeRequestRejected)
@@ -214,7 +256,7 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 		}
 	}
 	teid := g.Header.TEID
-	err = e.txns.add(x, pgw, now, func(seq uint32) ([]byte, error) {
+	err := e.txns.add(x, pgw, now, func(seq uint32) ([]byte, error) {
 		return build(msgCreateSessionRequest, true, teid, seq, ies)
 	})
 	if err != nil {
@@ -234,8 +276,17 @@ func (e *Engine) handleCreate(g *message.Generic, src netip.AddrPort, cfg *confi
 	if plan != nil {
 		e.apply(x.sess, plan)
 	}
-	e.forwarded(src.Addr())
-	e.send(x.fwd, pgw)
+	if !retry {
+		e.forwarded(src.Addr())
+	}
+	if err := e.trySend(x.fwd, pgw); err != nil {
+		e.log.Warn("gtp-c write failed", "to", pgw, "error", err)
+		if len(x.alts) > 0 && e.txns.claimFailover(x) {
+			e.failoverCreate(x, failoverSendError, now)
+			return
+		}
+		e.health.MarkDown(x.backend, e.downFor(cfg), now)
+	}
 }
 
 // handleSessionRequest relays an in-session request (Mode 1B and Full; in
@@ -256,7 +307,7 @@ func (e *Engine) handleSessionRequest(g *message.Generic, src netip.AddrPort, cf
 		e.log.Warn("session request from unexpected source", "src", src, "expected", peer)
 		return
 	}
-	adv, ok := e.advertise(cfg)
+	adv, ok := e.advertise(cfg, dest.Addr())
 	if !ok {
 		e.reject(src, t, peerTEID, seq, causeRequestRejected)
 		return
@@ -309,12 +360,22 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 		return
 	}
 	e.observeRecovery(g.IEs, src, now)
+	cfg := e.cfg()
+	if cfg != nil {
+		e.backendResponded(cfg, src)
+		g.IEs = e.observeOCI(cfg, g.IEs, src, now)
+	}
 	if x.internal {
 		e.txns.expire(x) // proxy-originated teardown: nothing to relay
 		return
 	}
-	if e.txns.cached(x) != nil {
+	ok, dup := e.txns.claimResponse(x)
+	if dup {
 		e.Stats.Duplicates.Add(1)
+		return
+	}
+	if !ok {
+		e.drop(metrics.CauseUnknownTxn, src.Addr())
 		return
 	}
 	cause := causeOf(g.IEs)
@@ -322,12 +383,19 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	if s := x.sess; s != nil {
 		teid = x.respTEID
 		if !e.rewriteResponse(g, x, cause, now) {
+			e.txns.releaseResponse(x)
 			e.drop(metrics.CauseInternal, src.Addr())
 			return
 		}
 	}
+	if cfg != nil && g.Header.Type == msgCreateSessionResp {
+		if o := e.localOCI(cfg, now); o != nil {
+			g.IEs = append(g.IEs, o)
+		}
+	}
 	b, err := build(g.Header.Type, g.Header.HasTEID(), teid, x.origin.seq, g.IEs)
 	if err != nil {
+		e.txns.releaseResponse(x)
 		e.drop(metrics.CauseInternal, src.Addr())
 		return
 	}
@@ -356,7 +424,7 @@ func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8, now ti
 		if err != nil {
 			return false
 		}
-		if adv, ok := e.advertise(cfg); ok {
+		if adv, ok := e.advertise(cfg, x.origin.peer.Addr()); ok {
 			rewriteFTEIDs(g.IEs, adv, sgwFacing)
 		}
 		return !s.Full || e.fullResponse(g, x, cause, session.PGW, bmCreated)
@@ -369,7 +437,7 @@ func (e *Engine) rewriteResponse(g *message.Generic, x *txn, cause uint8, now ti
 		responder = session.PGW
 	}
 	local := e.sess.View(s).ProxyC[responder.Peer()]
-	if adv, ok := e.advertise(cfg); ok {
+	if adv, ok := e.advertise(cfg, x.origin.peer.Addr()); ok {
 		if f, n := rewriteFTEIDs(g.IEs, adv, local); n > 0 && f != nil {
 			e.sess.SetPeerC(s, responder, f.TEIDGREKey)
 		}

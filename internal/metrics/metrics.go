@@ -60,6 +60,7 @@ type Metrics struct {
 	echoLost   *prometheus.CounterVec
 	purged     *prometheus.CounterVec
 	reload     prometheus.Gauge
+	carrier    carrier
 
 	suite atomic.Pointer[suiteState] // roaming-core metric families (optional)
 
@@ -102,6 +103,7 @@ func New() *Metrics {
 				return 0
 			}),
 		&gtpuCollector{m: m})
+	m.initCarrier()
 	return m
 }
 

@@ -40,6 +40,16 @@ type Config struct {
 	Security  Security  `yaml:"security"`
 	Reload    Reload    `yaml:"reload"`
 
+	// DrainTimeout bounds the graceful SIGTERM drain: new Create Session
+	// Requests are refused while existing sessions wind down. 0 = 30s.
+	DrainTimeout time.Duration `yaml:"drain_timeout,omitempty"`
+	// Failover tunes backend health handling for multi-backend routes.
+	Failover Failover `yaml:"failover,omitempty"`
+	// Overload configures TS 29.274 Overload Control Information.
+	Overload Overload `yaml:"overload,omitempty"`
+	// GTPU configures the GTPv1-U relay path MTU and QoS behaviour.
+	GTPU GTPU `yaml:"gtpu,omitempty"`
+
 	// RoamingCore configures the roaming-core integration (config backends,
 	// Web Config GUI, simulator). Optional.
 	RoamingCore RoamingCore `yaml:"roaming_core,omitempty"`
@@ -59,6 +69,17 @@ type Listeners struct {
 	// F-TEIDs (full mode). Defaults to a specific gtp-u bind address, then to
 	// the C-plane advertise address.
 	GTPUAdvertise string `yaml:"gtp-u-advertise,omitempty"`
+
+	// GTPCAddrs / GTPUAddrs bind several addresses (e.g. one IPv4 and one IPv6
+	// socket for dual-stack). They are mutually exclusive with gtp-c / gtp-u.
+	GTPCAddrs []string `yaml:"gtp-c-addrs,omitempty"`
+	GTPUAddrs []string `yaml:"gtp-u-addrs,omitempty"`
+
+	// GTPCAdvertiseV6 / GTPUAdvertiseV6 are the IPv6 counterparts of the
+	// advertise addresses: F-TEIDs facing an IPv6 peer use them, those facing
+	// an IPv4 peer use gtp-c-advertise / gtp-u-advertise.
+	GTPCAdvertiseV6 string `yaml:"gtp-c-advertise-v6,omitempty"`
+	GTPUAdvertiseV6 string `yaml:"gtp-u-advertise-v6,omitempty"`
 }
 
 // Peer is a named roaming peer.
@@ -81,8 +102,11 @@ type Backend struct {
 type Route struct {
 	IMSIPrefix string `yaml:"imsi_prefix"`
 	APN        string `yaml:"apn,omitempty"` // exact, "*" or "*.suffix"; empty = any
-	Backend    string `yaml:"backend"`
-	Mode       string `yaml:"mode,omitempty"` // optional per-route override
+	Backend    string `yaml:"backend,omitempty"`
+	// Backends is an ordered/weighted pool, an alternative to Backend: lower
+	// priority values are preferred; weight spreads load within a priority.
+	Backends []RouteBackend `yaml:"backends,omitempty"`
+	Mode     string         `yaml:"mode,omitempty"` // optional per-route override
 }
 
 // Security holds FS.20 baseline settings.
@@ -162,7 +186,7 @@ func readFile(path string) ([]byte, error) {
 }
 
 func (c *Config) applyDefaults() {
-	if c.Listeners.GTPC == "" {
+	if c.Listeners.GTPC == "" && len(c.Listeners.GTPCAddrs) == 0 {
 		c.Listeners.GTPC = DefaultGTPCAddr
 	}
 	if c.Listeners.Admin == "" {
@@ -171,5 +195,6 @@ func (c *Config) applyDefaults() {
 	if c.Reload.URL != "" && c.Reload.PollInterval == 0 {
 		c.Reload.PollInterval = time.Minute
 	}
+	c.applyCarrierDefaults()
 	c.RoamingCore.applyDefaults()
 }

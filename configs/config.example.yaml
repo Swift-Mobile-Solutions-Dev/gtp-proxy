@@ -13,6 +13,15 @@ listeners:
   # full mode: address written into rewritten S8-U F-TEIDs. Defaults to a
   # specific gtp-u bind IP, then to gtp-c-advertise.
   # gtp-u-advertise: 192.0.2.100
+  #
+  # Multi-IP / dual-stack: bind several addresses instead of gtp-c / gtp-u
+  # (mutually exclusive with them). Replies leave through the receiving socket.
+  # gtp-c-addrs: ["192.0.2.100:2123", "[2001:db8::100]:2123"]
+  # gtp-u-addrs: ["192.0.2.100:2152", "[2001:db8::100]:2152"]
+  # IPv6 advertise addresses, used in F-TEIDs facing IPv6 peers (the IPv4
+  # gtp-c-advertise / gtp-u-advertise serve IPv4 peers):
+  # gtp-c-advertise-v6: 2001:db8::100
+  # gtp-u-advertise-v6: 2001:db8::100
 
 peers:
   - name: roaming-partner-a
@@ -33,6 +42,9 @@ backends:
   - name: pgw-b
     control: "192.0.2.20:2123"
     user_plane: 192.0.2.21
+  # - name: pgw-c   # used by the failover pool example below
+  #   control: "192.0.2.30:2123"
+  #   user_plane: 192.0.2.31
 
 routes:
   # Longest IMSI prefix wins; exact APN beats wildcard beats any.
@@ -45,6 +57,15 @@ routes:
     apn: "*.test.example"
     backend: pgw-b
     mode: full
+  # Failover pool instead of a single `backend:` (mutually exclusive with it).
+  # Lowest priority value first; weight spreads load within a priority. New
+  # sessions skip backends that are down (failed send, unanswered Create
+  # Session, missed Echo) or shedding load (OCI) and fail over to the next one.
+  # - imsi_prefix: "00102"
+  #   backends:
+  #     - {name: pgw-a, priority: 0, weight: 3}
+  #     - {name: pgw-b, priority: 0, weight: 1}
+  #     - {name: pgw-c, priority: 1}   # only when priority 0 is unavailable
 
 security:
   enforce_peer_allowlist: true
@@ -62,6 +83,34 @@ security:
   allowed_plmns:
     - "00101"
     - "99999"
+
+# Graceful SIGTERM drain: /readyz turns unready, new Create Session Requests are
+# refused (cause 73, No resources available) while existing sessions keep being
+# relayed; exit once no session is left or after this timeout. Default 30s.
+# drain_timeout: 30s
+
+# Backend failover tuning (multi-backend routes).
+# failover:
+#   down_for: 30s # skip a backend this long after a failed send / Create Session timeout
+
+# 3GPP TS 29.274 Overload Control Information. OCI received from a backend is
+# always honoured (new sessions are routed around it / refused with cause 73)
+# unless ignore_backend_oci is set. emit_oci adds the proxy's own OCI to Create
+# Session Responses while it is under pressure.
+# overload:
+#   emit_oci: true
+#   session_utilization_pct: 80     # OCI once the session table is this full
+#   rate_limit_drops_per_sec: 100   # ...or this many rate-limited requests/s
+#   rate_limit_reduction_pct: 25    # metric advertised under rate-limit pressure
+#   period_of_validity: 10s
+#   ignore_backend_oci: false
+
+# GTPv1-U relay path MTU and QoS (Full mode).
+# gtpu:
+#   path_mtu: 1500            # IP MTU of the egress path; 0 = no check
+#   oversize_policy: forward  # IPv4 without DF above path_mtu: forward (outer IP fragments) | drop
+#   icmp_errors: true         # answer dropped DF/IPv6 packets with ICMP Frag Needed / Packet Too Big
+#   preserve_dscp: true       # copy the inner DSCP onto the outbound UDP packet (Linux)
 
 # Echo / Recovery: the proxy sends GTPv2-C and GTPv1-U Echo Requests to every
 # peer it has sessions with, every peers[].echo_interval (default 60s). A
