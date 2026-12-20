@@ -69,7 +69,7 @@ Build a clean, standalone, carrier-grade open-source **GTPv2-C (3GPP TS 29.274)*
 |------|--------|-------|
 | `roaming-core` integration into `gtp-proxy` (config store, web GUI, route simulator, monitoring pack) | Merged ([#16](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/16)) | Prometheus/Alertmanager/Grafana assets under `deploy/monitoring` |
 | Carrier-grade multi-backend failover, dual-stack, TS 29.274 OCI, graceful drain & GTP-U MTU/DSCP ([#19](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/19)) | Merged ([#20](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/20)) | Priority/weighted backend pools, multi-IP/IPv6 listeners, OCI codec/shedding, SIGTERM drain, path MTU/ICMP/DSCP (merged 20 Dec 2026) |
-| CI validation of packaging (Docker build + smoke test, Helm lint/template, `systemd-analyze verify`) | Done ([#15](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/15)) | `.github/workflows/ci.yml` |
+| CI validation of packaging (Docker build + smoke test, Helm lint/template, `systemd-analyze verify`) | Merged ([#18](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/18), [#17](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/17); closes [#15](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/15)) | `.github/workflows/ci.yml` (`docker-build`, `helm-validate`, `systemd-verify`) |
 | Optional eBPF/XDP GTP-U fast-path offload | Planned | Behind the existing dataplane interface |
 | Optional GTPv1-C (Gn/Gp) and DNS NAPTR/SRV peer discovery | Planned | |
 | `diameter-dra` (v0.3) and `ss7-stp` (v0.4) | Planned | Will import `roaming-core` |
