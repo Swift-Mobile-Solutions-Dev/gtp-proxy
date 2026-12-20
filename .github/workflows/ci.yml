@@ -28,3 +28,61 @@ jobs:
           else
             echo "No Go source files yet (bootstrap commit); skipping go vet/test."
           fi
+
+  docker-build:
+    name: docker-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build container image
+        run: docker build --build-arg VERSION=ci -t gtp-proxy:ci .
+
+      - name: Smoke test binary
+        run: |
+          docker run --rm gtp-proxy:ci -version
+          docker run --rm gtp-proxy:ci -validate -config /etc/gtp-proxy/config.yaml
+
+  helm-validate:
+    name: helm-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint Helm chart
+        run: |
+          helm lint deploy/helm/gtp-proxy
+          helm lint deploy/helm/gtp-proxy --set service.type=ClusterIP --set replicaCount=2
+
+      - name: Render Helm templates
+        run: |
+          helm template gtp-proxy deploy/helm/gtp-proxy > /dev/null
+          helm template gtp-proxy deploy/helm/gtp-proxy \
+            --set replicaCount=3 --set service.type=ClusterIP \
+            --set image.tag=v0.1.0 --set metrics.scrape=false \
+            --set config.mode=simple > /dev/null
+
+  systemd-verify:
+    name: systemd-verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+
+      - name: Verify systemd unit
+        run: |
+          tmp="$(mktemp -d)"
+          go build -o "$tmp/gtp-proxy" ./cmd/gtp-proxy
+          sed "s#/usr/local/bin/gtp-proxy#$tmp/gtp-proxy#" deploy/systemd/gtp-proxy.service > "$tmp/gtp-proxy.service"
+          systemd-analyze verify "$tmp/gtp-proxy.service"
