@@ -11,7 +11,7 @@ This suite is designed as **modular, standalone Go components** so an operator c
 | Phase | Target | Component / Scope | Repository | Status |
 |-------|--------|-------------------|------------|--------|
 | **Phase 1** | **v0.1** | **GTP Proxy (`S8`)** — Simple (1A/1B) + Full modes, YAML/HTTP hot-reload, Echo/Recovery, FS.20 baseline, Prometheus, packaging & E2E interop | `gtp-proxy` | **Complete** (6/6 merged) |
-| **Phase 2** | **v0.2** | **Shared Control-Plane Module** — Config Web GUI, pluggable SQL DB / YAML / HTTP config backends & Monitoring Pack (+ optional eBPF/XDP GTP-U offload in `gtp-proxy`) | `roaming-core` | Planned |
+| **Phase 2** | **v0.2** | **Shared Control-Plane Module** — Config Web GUI, pluggable SQL DB / YAML / HTTP config backends & Monitoring Pack (+ optional eBPF/XDP GTP-U offload in `gtp-proxy`) | `roaming-core` | **In progress** (`roaming-core` integrated into `gtp-proxy` in [#16](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/16); eBPF/XDP offload, GTPv1-C and DNS discovery planned) |
 | **Phase 3** | **v0.3** | **DRA (`S6a`/`S6d` Diameter Routing Agent)** — IMSI-range routing preserving sponsor `Origin-Realm`/`Origin-Host` | `diameter-dra` | Planned |
 | **Phase 4** | **v0.4** | **STP / SS7 SIGTRAN MAP Router** — `M3UA`/`SCCP`/`TCAP`/`MAP` IMSI & Global Title routing for 2G/3G roaming and MAP SMS | `ss7-stp` | Planned |
 
@@ -61,7 +61,17 @@ Build a clean, standalone, carrier-grade open-source **GTPv2-C (3GPP TS 29.274)*
 
 ---
 
-## Phase 2 (v0.2): Shared Control-Plane Module (`roaming-core`) — Config GUI, Pluggable DB Backends & Monitoring Pack
+## Phase 2 (v0.2 — In Progress): Shared Control-Plane Module (`roaming-core`) — Config GUI, Pluggable DB Backends & Monitoring Pack
+
+### Current Status
+
+| Item | Status | Notes |
+|------|--------|-------|
+| `roaming-core` integration into `gtp-proxy` (config store, web GUI, route simulator, monitoring pack) | Merged ([#16](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/pull/16)) | Prometheus/Alertmanager/Grafana assets under `deploy/monitoring` |
+| CI validation of packaging (Docker build + smoke test, Helm lint/template, `systemd-analyze verify`) | Done ([#15](https://github.com/Swift-Mobile-Solutions-Dev/gtp-proxy/issues/15)) | `.github/workflows/ci.yml` |
+| Optional eBPF/XDP GTP-U fast-path offload | Planned | Behind the existing dataplane interface |
+| Optional GTPv1-C (Gn/Gp) and DNS NAPTR/SRV peer discovery | Planned | |
+| `diameter-dra` (v0.3) and `ss7-stp` (v0.4) | Planned | Will import `roaming-core` |
 
 Published as the shared Go module `roaming-core`, integrated into `gtp-proxy` first and imported directly by `diameter-dra` and `ss7-stp`:
 
