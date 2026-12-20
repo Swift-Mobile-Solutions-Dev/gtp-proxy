@@ -53,6 +53,12 @@ type txn struct {
 	retries  int
 	response []byte // cached response sent to the origin, once complete
 	doneAt   time.Time
+
+	// Guarded by txnTable.mu: responding is set while a backend response is
+	// being processed, failingOver once a Create Session was claimed for
+	// failover. The two are mutually exclusive.
+	responding  bool
+	failingOver bool
 }
 
 func (x *txn) done() bool { return x.response != nil }
@@ -127,8 +133,55 @@ func (t *txnTable) complete(x *txn, resp []byte, now time.Time) {
 }
 
 func (t *txnTable) deleteLocked(x *txn) {
-	delete(t.byOut, x.out)
-	delete(t.byIn, x.origin)
+	if t.byOut[x.out] == x {
+		delete(t.byOut, x.out)
+	}
+	if t.byIn[x.origin] == x {
+		delete(t.byIn, x.origin)
+	}
+}
+
+// claimResponse atomically takes ownership of x for an arriving response. It
+// returns ok=false when x is being failed over (the response is stale) and
+// dup=true when x already completed (a duplicate response).
+func (t *txnTable) claimResponse(x *txn) (ok, dup bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if x.failingOver {
+		return false, false
+	}
+	if x.done() {
+		return false, true
+	}
+	x.responding = true
+	return true, false
+}
+
+// releaseResponse gives up a claim taken by claimResponse when the response
+// could not be relayed.
+func (t *txnTable) releaseResponse(x *txn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	x.responding = false
+}
+
+// claimFailover atomically takes ownership of the pending Create Session x for
+// failover and detaches it from byOut so late responses no longer match it.
+func (t *txnTable) claimFailover(x *txn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.claimFailoverLocked(x)
+}
+
+func (t *txnTable) claimFailoverLocked(x *txn) bool {
+	if x.done() || x.responding || x.failingOver {
+		return false
+	}
+	x.failingOver = true
+	if t.byOut[x.out] == x {
+		delete(t.byOut, x.out)
+	}
+	return true
 }
 
 // size returns the number of tracked transactions.
@@ -159,13 +212,15 @@ func (t *txnTable) sweep(now time.Time, t3 time.Duration, n3 int, hold time.Dura
 			}
 			continue
 		}
-		if now.Sub(x.sentAt) < t3 {
+		if x.responding || x.failingOver || now.Sub(x.sentAt) < t3 {
 			continue
 		}
 		if len(x.alts) > 0 {
 			// A Create Session with another backend to try is moved on after
 			// the first unanswered T3 instead of being retransmitted.
-			failover = append(failover, x)
+			if t.claimFailoverLocked(x) {
+				failover = append(failover, x)
+			}
 			continue
 		}
 		if x.retries >= n3 {

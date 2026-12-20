@@ -281,7 +281,7 @@ func (e *Engine) startCreate(g *message.Generic, raw []byte, src netip.AddrPort,
 	}
 	if err := e.trySend(x.fwd, pgw); err != nil {
 		e.log.Warn("gtp-c write failed", "to", pgw, "error", err)
-		if len(x.alts) > 0 {
+		if len(x.alts) > 0 && e.txns.claimFailover(x) {
 			e.failoverCreate(x, failoverSendError, now)
 			return
 		}
@@ -369,8 +369,13 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 		e.txns.expire(x) // proxy-originated teardown: nothing to relay
 		return
 	}
-	if e.txns.cached(x) != nil {
+	ok, dup := e.txns.claimResponse(x)
+	if dup {
 		e.Stats.Duplicates.Add(1)
+		return
+	}
+	if !ok {
+		e.drop(metrics.CauseUnknownTxn, src.Addr())
 		return
 	}
 	cause := causeOf(g.IEs)
@@ -378,6 +383,7 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	if s := x.sess; s != nil {
 		teid = x.respTEID
 		if !e.rewriteResponse(g, x, cause, now) {
+			e.txns.releaseResponse(x)
 			e.drop(metrics.CauseInternal, src.Addr())
 			return
 		}
@@ -389,6 +395,7 @@ func (e *Engine) handleResponse(g *message.Generic, src netip.AddrPort, now time
 	}
 	b, err := build(g.Header.Type, g.Header.HasTEID(), teid, x.origin.seq, g.IEs)
 	if err != nil {
+		e.txns.releaseResponse(x)
 		e.drop(metrics.CauseInternal, src.Addr())
 		return
 	}

@@ -97,7 +97,7 @@ func (e *Engine) echoDown(c *config.CompiledConfig, addr netip.Addr, now time.Ti
 		return
 	}
 	if n, ok := c.PoolBackend(addr); ok {
-		e.health.MarkDown(n, 24*time.Hour, now)
+		e.health.MarkDown(n, e.downFor(c), now)
 	}
 }
 
