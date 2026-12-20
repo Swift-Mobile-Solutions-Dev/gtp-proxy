@@ -39,6 +39,10 @@ type Config struct {
 	Routes    []Route   `yaml:"routes"`
 	Security  Security  `yaml:"security"`
 	Reload    Reload    `yaml:"reload"`
+
+	// RoamingCore configures the roaming-core integration (config backends,
+	// Web Config GUI, simulator). Optional.
+	RoamingCore RoamingCore `yaml:"roaming_core,omitempty"`
 }
 
 // Listeners holds bind addresses ("host:port" or ":port").
@@ -105,7 +109,14 @@ type Reload struct {
 
 // Parse decodes YAML strictly (unknown fields are errors), applies defaults
 // and validates the result.
-func Parse(data []byte) (*Config, error) {
+func Parse(data []byte) (*Config, error) { return parse(data, nil) }
+
+// ParseRemote is Parse for documents obtained from a remote source: the
+// locally controlled sections (reload, roaming_core) are taken from local so a
+// remote document can neither redirect its own source nor change the GUI.
+func ParseRemote(data []byte, local *Config) (*Config, error) { return parse(data, local) }
+
+func parse(data []byte, local *Config) (*Config, error) {
 	if len(data) > maxConfigBytes {
 		return nil, fmt.Errorf("config: document exceeds %d bytes", maxConfigBytes)
 	}
@@ -117,6 +128,9 @@ func Parse(data []byte) (*Config, error) {
 			return nil, errors.New("config: empty document")
 		}
 		return nil, fmt.Errorf("config: parse: %w", err)
+	}
+	if local != nil {
+		c.Reload, c.RoamingCore = local.Reload, local.RoamingCore
 	}
 	c.applyDefaults()
 	if err := c.Validate(); err != nil {
@@ -157,4 +171,5 @@ func (c *Config) applyDefaults() {
 	if c.Reload.URL != "" && c.Reload.PollInterval == 0 {
 		c.Reload.PollInterval = time.Minute
 	}
+	c.RoamingCore.applyDefaults()
 }

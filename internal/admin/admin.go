@@ -19,7 +19,15 @@ type Server struct {
 	ln    net.Listener
 	srv   *http.Server
 	log   *slog.Logger
+	mux   *http.ServeMux
 	ready atomic.Bool
+}
+
+// Mount serves h under prefix (for example "/config"), stripping the prefix.
+// prefix must start with "/" and not end with one. Call it before Run.
+func (s *Server) Mount(prefix string, h http.Handler) {
+	s.mux.Handle(prefix+"/", http.StripPrefix(prefix, h))
+	s.mux.Handle(prefix, http.RedirectHandler(prefix+"/", http.StatusMovedPermanently))
 }
 
 // New builds a server on an already bound listener. /readyz answers 503 until
@@ -28,8 +36,8 @@ func New(ln net.Listener, m *metrics.Metrics, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{ln: ln, log: log}
 	mux := http.NewServeMux()
+	s := &Server{ln: ln, log: log, mux: mux}
 	if m != nil {
 		mux.Handle("GET /metrics", m.Handler())
 	}

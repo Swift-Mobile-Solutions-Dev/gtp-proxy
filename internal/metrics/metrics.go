@@ -61,6 +61,8 @@ type Metrics struct {
 	purged     *prometheus.CounterVec
 	reload     prometheus.Gauge
 
+	suite atomic.Pointer[suiteState] // roaming-core metric families (optional)
+
 	sessions atomic.Pointer[func() int]
 	gtpu     atomic.Pointer[func() GTPUCounters]
 }
@@ -141,6 +143,7 @@ func (m *Metrics) Routed(peer string) {
 func (m *Metrics) Drop(cause, peer string) {
 	if m != nil {
 		m.dropped.WithLabelValues(cause, peer).Inc()
+		m.suiteDrop(cause)
 	}
 }
 
@@ -163,6 +166,7 @@ func (m *Metrics) PeerRestart(plane, peer string, purged int) {
 	if m != nil {
 		m.restarts.WithLabelValues(plane, peer).Inc()
 		m.purged.WithLabelValues(plane, peer).Add(float64(purged))
+		m.suiteRestart(peer)
 	}
 }
 

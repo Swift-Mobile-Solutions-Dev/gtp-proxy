@@ -25,6 +25,9 @@ type Manager struct {
 	client *http.Client
 	cur    atomic.Pointer[CompiledConfig]
 
+	external atomic.Bool // a roaming-core provider owns the remote source
+	hook     atomic.Pointer[func(source string, err error)]
+
 	mu       sync.Mutex // serialises reloads and guards the fields below
 	subs     []Subscriber
 	etag     string
@@ -65,13 +68,50 @@ func (m *Manager) ReloadFile() error {
 			// Forget remote state so the next pull re-asserts the remote config.
 			m.etag, m.lastHash = "", ""
 			m.install(c, hashBytes(data), "file")
+			m.notify("file", nil)
 			return nil
 		}
 	}
 	m.log.Error("config reload rejected; keeping last known-good config",
 		"source", "file", "path", m.path, "error", err)
+	m.notify("file", err)
 	return err
 }
+
+// Apply validates and installs an already decoded config produced by an
+// external roaming-core provider (YAML watcher, SQL, HTTP). On a validation
+// error the previous config stays active and the error is returned.
+func (m *Manager) Apply(c *Config, hash, source string) error {
+	if err := c.Validate(); err != nil {
+		m.log.Error("config reload rejected; keeping last known-good config", "source", source, "error", err)
+		m.notify(source, err)
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.etag, m.lastHash = "", ""
+	m.install(c, hash, source)
+	m.notify(source, nil)
+	return nil
+}
+
+// SetResultHook registers fn to observe every reload attempt (source is
+// "file", "http" or "sql"; err is nil on success). Set it before Run.
+func (m *Manager) SetResultHook(fn func(source string, err error)) { m.hook.Store(&fn) }
+
+// ReportReject records a rejected load that a provider discarded before it
+// reached the manager (parse or validation failure in the source).
+func (m *Manager) ReportReject(source string, err error) { m.notify(source, err) }
+
+func (m *Manager) notify(source string, err error) {
+	if f := m.hook.Load(); f != nil {
+		(*f)(source, err)
+	}
+}
+
+// SetExternalSource tells the manager that a roaming-core provider owns the
+// remote source, so the built-in HTTP poller must stay idle.
+func (m *Manager) SetExternalSource(on bool) { m.external.Store(on) }
 
 // PullOnce fetches the remote config once. It returns changed=false when the
 // server answers 304 or the body hash equals the last applied document.
@@ -82,6 +122,9 @@ func (m *Manager) PullOnce(ctx context.Context) (changed bool, err error) {
 	if err != nil {
 		m.log.Error("config reload rejected; keeping last known-good config",
 			"source", "http", "error", err)
+		m.notify("http", err)
+	} else if changed {
+		m.notify("http", nil)
 	}
 	return changed, err
 }
@@ -165,7 +208,7 @@ func (m *Manager) Run(ctx context.Context, sighup <-chan os.Signal) {
 			m.log.Info("SIGHUP received; reloading config")
 			_ = m.ReloadFile()
 		case <-timer.C:
-			if m.Current().Config.Reload.URL != "" {
+			if m.Current().Config.Reload.URL != "" && !m.external.Load() {
 				_, _ = m.PullOnce(ctx)
 			}
 		}
